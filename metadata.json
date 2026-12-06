@@ -1,0 +1,6 @@
+{
+  "name": "Sổ Tay Anh Ngữ — Lớp Học Thông Minh",
+  "description": "Nền tảng học tiếng Anh tích hợp lớp học số, bản đồ luyện từ tương tác, phòng lab ngữ điệu, trạm chữa lỗi sai, đấu trường trắc nghiệm, lò ấp linh thú và ngân hàng đề ma trận cho giáo viên.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
