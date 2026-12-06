@@ -9,6 +9,7 @@ import {
   GraduationCap,
   Home,
   LayoutGrid,
+  LogOut,
   Map as MapIcon,
   Mic,
   Moon,
@@ -24,24 +25,29 @@ import {
 import type {
   AppState,
   Assignment,
+  AuthSession,
+  ClassRoom,
   CompanionOwned,
   CompanionSpecies,
   MistakeRecord,
   QuestionBankItem,
-  Role,
   ShopItem,
+  StudentRecord,
   StudentTab,
   Submission,
+  TeacherAccount,
   TeacherTab,
   VocabWord,
 } from './types';
 import { COMPANION_CATALOG, createInitialState } from './data/seed';
+import { removeStudentsByIds } from './lib/accounts';
 import {
   advanceEggProgress,
   formatCorrectAnswer,
   updateVocabBox,
 } from './lib/engine';
 import { isSoundEnabled, setSoundEnabled, sfx } from './lib/audio';
+import { AuthPortalView } from './components/AuthPortalView';
 import { StudentTodayView } from './components/StudentTodayView';
 import { LearningPathView } from './components/LearningPathView';
 import { VocabNotebookView } from './components/VocabNotebookView';
@@ -54,6 +60,7 @@ import { TeacherDashboardView } from './components/TeacherDashboardView';
 import { TeacherBankView } from './components/TeacherBankView';
 import { TeacherMatrixView } from './components/TeacherMatrixView';
 import { TeacherVocabAdminView } from './components/TeacherVocabAdminView';
+import { TeacherStudentsView } from './components/TeacherStudentsView';
 
 const STORAGE_KEY = 'so-tay-anh-ngu-v1';
 const THEME_KEY = 'so-tay-anh-ngu-theme';
@@ -91,6 +98,7 @@ function loadSavedState(): AppState {
 
 export default function App() {
   const [state, setState] = useState<AppState>(() => loadSavedState());
+  const [session, setSession] = useState<AuthSession | null>(null);
   const [studentTab, setStudentTab] = useState<StudentTab>('today');
   const [teacherTab, setTeacherTab] = useState<TeacherTab>('overview');
   const [matrixPresetTopic, setMatrixPresetTopic] = useState<string | null>(null);
@@ -161,9 +169,34 @@ export default function App() {
     };
   };
 
-  const handleRoleSwitch = (nextRole: Role) => {
+  const handleLoginSuccess = (nextSession: AuthSession) => {
+    setSession(nextSession);
+    if (nextSession.role === 'student') {
+      setStudentTab('today');
+      setState((prev) => ({
+        ...prev,
+        role: 'student',
+        studentName: nextSession.name,
+        studentClassId: nextSession.classId || prev.studentClassId,
+      }));
+    } else {
+      setTeacherTab('overview');
+      setState((prev) => ({ ...prev, role: 'teacher' }));
+    }
+  };
+
+  const handleLogout = () => {
     sfx.pop();
-    setState((prev) => ({ ...prev, role: nextRole }));
+    setSession(null);
+    setResetConfirm(false);
+  };
+
+  const handleSetupTeacher = (account: TeacherAccount) => {
+    setState((prev) => ({ ...prev, teacherAccount: account }));
+  };
+
+  const handleResetTeacherAccount = () => {
+    setState((prev) => ({ ...prev, teacherAccount: null }));
   };
 
   const handleToggleSound = () => {
@@ -174,7 +207,7 @@ export default function App() {
 
   const handleResetDemo = () => {
     const fresh = createInitialState();
-    setState(fresh);
+    setState((prev) => ({ ...fresh, teacherAccount: prev.teacherAccount }));
     setStudentTab('today');
     setTeacherTab('overview');
     setResetConfirm(false);
@@ -485,9 +518,63 @@ export default function App() {
     }));
   };
 
+  const handleAddStudents = (newStudents: StudentRecord[], newClasses: ClassRoom[]) => {
+    setState((prev) => {
+      const mergedClasses = [...prev.classes, ...newClasses];
+      const mergedStudents = [...newStudents, ...prev.students];
+      return {
+        ...prev,
+        classes: mergedClasses.map((cls) => ({
+          ...cls,
+          studentCount: mergedStudents.filter((s) => s.classId === cls.id).length,
+        })),
+        students: mergedStudents,
+      };
+    });
+  };
+
+  const handleDeleteStudents = (ids: string[]) => {
+    const removeSet = new Set(ids);
+    setState((prev) => {
+      const remaining = removeStudentsByIds(prev.students, removeSet);
+      return {
+        ...prev,
+        students: remaining,
+        classes: prev.classes.map((cls) => ({
+          ...cls,
+          studentCount: remaining.filter((s) => s.classId === cls.id).length,
+        })),
+      };
+    });
+  };
+
+  const handleUpdateStudentPassword = (studentId: string, salt: string, hash: string) => {
+    setState((prev) => ({
+      ...prev,
+      students: prev.students.map((s) =>
+        s.id === studentId ? { ...s, passwordSalt: salt, passwordHash: hash } : s,
+      ),
+    }));
+  };
+
+  // Show dual Teacher/Student login portal when not authenticated
+  if (!session) {
+    return (
+      <AuthPortalView
+        state={state}
+        darkMode={darkMode}
+        onToggleDark={() => setDarkMode((d) => !d)}
+        onSetupTeacher={handleSetupTeacher}
+        onResetTeacherAccount={handleResetTeacherAccount}
+        onLoginSuccess={handleLoginSuccess}
+      />
+    );
+  }
+
+  const activeRole = session.role;
   const unresolvedCount = state.mistakes.filter((m) => !m.resolved).length;
   const activeNavLabel =
-    state.role === 'student'
+    activeRole === 'student'
       ? STUDENT_NAV.find((n) => n.id === studentTab)?.label
       : TEACHER_NAV.find((n) => n.id === teacherTab)?.label;
 
@@ -514,7 +601,7 @@ export default function App() {
 
             {/* Navigation */}
             <nav aria-label="Điều hướng chính" className="space-y-1">
-              {state.role === 'student'
+              {activeRole === 'student'
                 ? STUDENT_NAV.map((item) => {
                     const Icon = item.icon;
                     const active = studentTab === item.id;
@@ -619,8 +706,8 @@ export default function App() {
 
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
               {/* Student Quick Counters */}
-              {state.role === 'student' && (
-                <div className="hidden items-center gap-3 pr-2 text-xs font-extrabold sm:flex">
+              {activeRole === 'student' && (
+                <div className="hidden items-center gap-3 pr-2 text-xs font-extrabold md:flex">
                   <span className="font-mono-num inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
                     <Flame className="h-4 w-4" />
                     {state.streakDays}
@@ -632,34 +719,21 @@ export default function App() {
                 </div>
               )}
 
-              {/* Seamless Role Switcher */}
-              <div
-                role="group"
-                aria-label="Chuyển vai trò Học sinh hoặc Giáo viên"
-                className="flex items-center rounded-xl bg-slate-100 p-0.5 sm:p-1 dark:bg-slate-900"
-              >
-                <button
-                  type="button"
-                  onClick={() => handleRoleSwitch('student')}
-                  className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-bold transition sm:px-3 ${
-                    state.role === 'student'
-                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
-                      : 'text-slate-600 dark:text-slate-400'
+              {/* Active Session Identity (Strict Role Isolation) */}
+              <div className="hidden items-center gap-2 border-r border-slate-200 pr-2.5 text-xs sm:flex dark:border-slate-700">
+                <span
+                  className={`font-extrabold ${
+                    activeRole === 'teacher'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-blue-600 dark:text-blue-400'
                   }`}
                 >
-                  Học sinh
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleRoleSwitch('teacher')}
-                  className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-bold transition sm:px-3 ${
-                    state.role === 'teacher'
-                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  Giáo viên
-                </button>
+                  {activeRole === 'teacher' ? 'Phiên Giáo viên' : 'Phiên Học sinh'}
+                </span>
+                <span className="text-slate-400">·</span>
+                <span className="max-w-[140px] truncate font-bold text-slate-800 dark:text-slate-200">
+                  {session.name}
+                </span>
               </div>
 
               <button
@@ -679,12 +753,21 @@ export default function App() {
               >
                 {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-rose-800 dark:hover:bg-rose-950/60 dark:hover:text-rose-300"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>Đăng xuất</span>
+              </button>
             </div>
           </header>
 
           {/* Main Workspace */}
           <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 pb-24 sm:px-6 lg:pb-10">
-            {state.role === 'student' ? (
+            {activeRole === 'student' ? (
               <>
                 {studentTab === 'today' && (
                   <StudentTodayView
@@ -763,14 +846,15 @@ export default function App() {
                   <TeacherVocabAdminView state={state} onAddVocabWord={handleAddVocabWord} />
                 )}
                 {teacherTab === 'students' && (
-                  <TeacherDashboardView
+                  <TeacherStudentsView
                     state={state}
-                    mode="students"
                     onCreateRemedialExam={(topic) => {
                       setMatrixPresetTopic(topic);
                       setTeacherTab('matrix');
                     }}
-                    onPublishAnnouncement={handlePublishAnnouncement}
+                    onAddStudents={handleAddStudents}
+                    onDeleteStudents={handleDeleteStudents}
+                    onUpdateStudentPassword={handleUpdateStudentPassword}
                   />
                 )}
               </>
@@ -784,16 +868,16 @@ export default function App() {
         aria-label="Điều hướng di động"
         className="fixed inset-x-0 bottom-0 z-30 flex items-center gap-1 overflow-x-auto border-t border-slate-200 bg-white/95 px-2 py-2 backdrop-blur-sm lg:hidden dark:border-slate-800 dark:bg-[#161B22]/95"
       >
-        {(state.role === 'student' ? STUDENT_NAV : TEACHER_NAV).map((item) => {
+        {(activeRole === 'student' ? STUDENT_NAV : TEACHER_NAV).map((item) => {
           const Icon = item.icon;
           const active =
-            state.role === 'student' ? studentTab === item.id : teacherTab === item.id;
+            activeRole === 'student' ? studentTab === item.id : teacherTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => {
-                if (state.role === 'student') setStudentTab(item.id as StudentTab);
+                if (activeRole === 'student') setStudentTab(item.id as StudentTab);
                 else setTeacherTab(item.id as TeacherTab);
               }}
               className={`flex min-w-[68px] flex-1 flex-col items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-bold transition ${

@@ -1576,5 +1576,6 @@ export function createInitialState(): AppState {
     announcements: SEED_ANNOUNCEMENTS,
     pronunciationCompleted: 1,
     savedWordIds: ['w-con', 'w-eco'],
+    teacherAccount: null,
   };
 }

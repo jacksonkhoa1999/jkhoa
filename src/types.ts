@@ -42,6 +42,26 @@ export interface StudentRecord {
   companionSpecies: CompanionSpecies;
   companionStage: number;
   weakTopic: string;
+  passwordSalt?: string;
+  passwordHash?: string;
+  createdAt?: number;
+}
+
+export interface TeacherAccount {
+  name: string;
+  username: string;
+  passwordSalt: string;
+  passwordHash: string;
+  createdAt: number;
+}
+
+export interface AuthSession {
+  role: Role;
+  userId: string;
+  name: string;
+  username: string;
+  classId?: string;
+  loggedInAt: number;
 }
 
 export interface QuestionBankItem {
@@ -274,4 +294,5 @@ export interface AppState {
   announcements: Announcement[];
   pronunciationCompleted: number;
   savedWordIds: string[];
+  teacherAccount: TeacherAccount | null;
 }
