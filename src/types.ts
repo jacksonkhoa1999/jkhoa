@@ -17,10 +17,11 @@ export type StudentTab =
 
 export type TeacherTab =
   | 'overview'
+  | 'classes'
+  | 'students'
   | 'bank'
   | 'matrix'
-  | 'vocab_admin'
-  | 'students';
+  | 'vocab_admin';
 
 export interface ClassRoom {
   id: string;
@@ -295,4 +296,5 @@ export interface AppState {
   pronunciationCompleted: number;
   savedWordIds: string[];
   teacherAccount: TeacherAccount | null;
+  questionTopics: string[];
 }

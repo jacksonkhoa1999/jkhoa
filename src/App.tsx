@@ -6,6 +6,7 @@ import {
   Coins,
   Database,
   Flame,
+  FolderKanban,
   GraduationCap,
   Home,
   LayoutGrid,
@@ -37,12 +38,14 @@ import type {
   Submission,
   TeacherAccount,
   TeacherTab,
+  VocabSet,
   VocabWord,
 } from './types';
 import { COMPANION_CATALOG, createInitialState } from './data/seed';
 import { removeStudentsByIds } from './lib/accounts';
 import {
   advanceEggProgress,
+  foldVietnamese,
   formatCorrectAnswer,
   updateVocabBox,
 } from './lib/engine';
@@ -61,6 +64,7 @@ import { TeacherBankView } from './components/TeacherBankView';
 import { TeacherMatrixView } from './components/TeacherMatrixView';
 import { TeacherVocabAdminView } from './components/TeacherVocabAdminView';
 import { TeacherStudentsView } from './components/TeacherStudentsView';
+import { TeacherClassesView } from './components/TeacherClassesView';
 
 const STORAGE_KEY = 'so-tay-anh-ngu-v1';
 const THEME_KEY = 'so-tay-anh-ngu-theme';
@@ -78,10 +82,11 @@ const STUDENT_NAV: { id: StudentTab; label: string; shortLabel: string; icon: ty
 
 const TEACHER_NAV: { id: TeacherTab; label: string; shortLabel: string; icon: typeof Home }[] = [
   { id: 'overview', label: 'Tổng quan & Lỗ hổng', shortLabel: 'Tổng quan', icon: LayoutGrid },
+  { id: 'classes', label: 'Quản lý lớp học', shortLabel: 'Lớp học', icon: FolderKanban },
+  { id: 'students', label: 'Tài khoản học viên', shortLabel: 'Học viên', icon: Users },
   { id: 'bank', label: 'Ngân hàng câu hỏi', shortLabel: 'Ngân hàng', icon: Database },
   { id: 'matrix', label: 'Ma trận sinh đề', shortLabel: 'Ma trận', icon: Table2 },
   { id: 'vocab_admin', label: 'Quản trị từ vựng', shortLabel: 'Từ vựng', icon: BookMarked },
-  { id: 'students', label: 'Học viên lớp', shortLabel: 'Học viên', icon: Users },
 ];
 
 function loadSavedState(): AppState {
@@ -479,10 +484,16 @@ export default function App() {
 
   /* Teacher Handlers */
   const handleAddQuestion = (q: QuestionBankItem) => {
-    setState((prev) => ({
-      ...prev,
-      questionBank: [q, ...prev.questionBank],
-    }));
+    setState((prev) => {
+      const hasTopic = prev.questionTopics.some(
+        (t) => foldVietnamese(t) === foldVietnamese(q.topic),
+      );
+      return {
+        ...prev,
+        questionBank: [q, ...prev.questionBank],
+        questionTopics: hasTopic ? prev.questionTopics : [...prev.questionTopics, q.topic],
+      };
+    });
   };
 
   const handleDeleteQuestion = (id: string) => {
@@ -490,6 +501,38 @@ export default function App() {
       ...prev,
       questionBank: prev.questionBank.filter((q) => q.id !== id),
     }));
+  };
+
+  const handleAddTopic = (topic: string) => {
+    const clean = topic.trim();
+    if (!clean) return;
+    setState((prev) => {
+      if (prev.questionTopics.some((t) => foldVietnamese(t) === foldVietnamese(clean))) {
+        return prev;
+      }
+      return {
+        ...prev,
+        questionTopics: [...prev.questionTopics, clean],
+      };
+    });
+  };
+
+  const handleAssignTopicToQuestions = (questionIds: string[], topic: string) => {
+    const idSet = new Set(questionIds);
+    const cleanTopic = topic.trim();
+    if (!cleanTopic || idSet.size === 0) return;
+    setState((prev) => {
+      const hasTopic = prev.questionTopics.some(
+        (t) => foldVietnamese(t) === foldVietnamese(cleanTopic),
+      );
+      return {
+        ...prev,
+        questionTopics: hasTopic ? prev.questionTopics : [...prev.questionTopics, cleanTopic],
+        questionBank: prev.questionBank.map((q) =>
+          idSet.has(q.id) ? { ...q, topic: cleanTopic } : q,
+        ),
+      };
+    });
   };
 
   const handlePublishAssignment = (asg: Assignment) => {
@@ -508,6 +551,32 @@ export default function App() {
     }));
   };
 
+  const handleImportVocabWords = (setId: string, words: VocabWord[]) => {
+    if (!words.length) return;
+    setState((prev) => ({
+      ...prev,
+      vocabSets: prev.vocabSets.map((s) =>
+        s.id === setId ? { ...s, words: [...s.words, ...words] } : s,
+      ),
+    }));
+  };
+
+  const handleCreateVocabSet = (newSet: VocabSet) => {
+    setState((prev) => ({
+      ...prev,
+      vocabSets: [...prev.vocabSets, newSet],
+    }));
+  };
+
+  const handleDeleteVocabWord = (setId: string, wordId: string) => {
+    setState((prev) => ({
+      ...prev,
+      vocabSets: prev.vocabSets.map((s) =>
+        s.id === setId ? { ...s, words: s.words.filter((w) => w.id !== wordId) } : s,
+      ),
+    }));
+  };
+
   const handlePublishAnnouncement = (title: string, body: string, classId: string | null) => {
     setState((prev) => ({
       ...prev,
@@ -516,6 +585,48 @@ export default function App() {
         ...prev.announcements,
       ],
     }));
+  };
+
+  const handleCreateClass = (cls: ClassRoom) => {
+    setState((prev) => ({
+      ...prev,
+      classes: [...prev.classes, cls],
+    }));
+  };
+
+  const handleDeleteClass = (classId: string, deleteStudentsToo: boolean) => {
+    setState((prev) => {
+      const remainingClasses = prev.classes.filter((c) => c.id !== classId);
+      if (!remainingClasses.length) return prev;
+      const fallbackClassId = remainingClasses[0].id;
+      const nextStudents = deleteStudentsToo
+        ? prev.students.filter((s) => s.classId !== classId)
+        : prev.students.map((s) => (s.classId === classId ? { ...s, classId: fallbackClassId } : s));
+      return {
+        ...prev,
+        students: nextStudents,
+        classes: remainingClasses.map((cls) => ({
+          ...cls,
+          studentCount: nextStudents.filter((s) => s.classId === cls.id).length,
+        })),
+      };
+    });
+  };
+
+  const handleMoveStudentToClass = (studentId: string, targetClassId: string) => {
+    setState((prev) => {
+      const nextStudents = prev.students.map((s) =>
+        s.id === studentId ? { ...s, classId: targetClassId } : s,
+      );
+      return {
+        ...prev,
+        students: nextStudents,
+        classes: prev.classes.map((cls) => ({
+          ...cls,
+          studentCount: nextStudents.filter((s) => s.classId === cls.id).length,
+        })),
+      };
+    });
   };
 
   const handleAddStudents = (newStudents: StudentRecord[], newClasses: ClassRoom[]) => {
@@ -827,11 +938,29 @@ export default function App() {
                     onPublishAnnouncement={handlePublishAnnouncement}
                   />
                 )}
+                {teacherTab === 'classes' && (
+                  <TeacherClassesView
+                    state={state}
+                    onCreateClass={handleCreateClass}
+                    onDeleteClass={handleDeleteClass}
+                    onAddStudents={handleAddStudents}
+                    onDeleteStudents={handleDeleteStudents}
+                    onMoveStudentToClass={handleMoveStudentToClass}
+                    onUpdateStudentPassword={handleUpdateStudentPassword}
+                    onOpenBulkImport={() => setTeacherTab('students')}
+                  />
+                )}
                 {teacherTab === 'bank' && (
                   <TeacherBankView
                     state={state}
                     onAddQuestion={handleAddQuestion}
                     onDeleteQuestion={handleDeleteQuestion}
+                    onAddTopic={handleAddTopic}
+                    onAssignTopicToQuestions={handleAssignTopicToQuestions}
+                    onCreateMatrixForTopic={(topic) => {
+                      setMatrixPresetTopic(topic);
+                      setTeacherTab('matrix');
+                    }}
                   />
                 )}
                 {teacherTab === 'matrix' && (
@@ -843,7 +972,13 @@ export default function App() {
                   />
                 )}
                 {teacherTab === 'vocab_admin' && (
-                  <TeacherVocabAdminView state={state} onAddVocabWord={handleAddVocabWord} />
+                  <TeacherVocabAdminView
+                    state={state}
+                    onAddVocabWord={handleAddVocabWord}
+                    onImportVocabWords={handleImportVocabWords}
+                    onCreateVocabSet={handleCreateVocabSet}
+                    onDeleteVocabWord={handleDeleteVocabWord}
+                  />
                 )}
                 {teacherTab === 'students' && (
                   <TeacherStudentsView

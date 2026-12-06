@@ -144,7 +144,32 @@ function topicMatches(bankTopic: string, rowTopic: string): boolean {
   const bt = foldVietnamese(bankTopic);
   const rt = foldVietnamese(rowTopic);
   if (!bt || !rt) return false;
-  return bt === rt || bt.includes(rt) || rt.includes(bt);
+  return bt === rt;
+}
+
+/** Collect all unique topics across default skills, teacher custom topics, and question bank items */
+export function getAvailableTopics(
+  bank: QuestionBankItem[],
+  customTopics: string[] = [],
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (raw: string) => {
+    const clean = String(raw || '').trim();
+    if (!clean) return;
+    const key = foldVietnamese(clean);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  };
+  for (const t of SKILL_TOPICS) push(t);
+  for (const t of customTopics) push(t);
+  for (const q of bank) push(q.topic);
+  return out;
+}
+
+export function getTopicDisplayLabel(topic: string): string {
+  return SKILL_SHORT_LABELS[topic] || topic;
 }
 
 export interface MatrixRowCapacity {
@@ -161,21 +186,28 @@ export function evaluateMatrixCapacity(
   bank: QuestionBankItem[],
   matrix: ExamMatrixRow[],
   classCount = 3,
+  filterTopic?: string,
 ): {
   rows: MatrixRowCapacity[];
   totalQuestions: number;
   totalPoints: number;
   shortageOne: number;
 } {
+  const scopedBank =
+    filterTopic && filterTopic !== 'all'
+      ? bank.filter((b) => topicMatches(b.topic, filterTopic))
+      : bank;
+
   let totalQuestions = 0;
   let totalPoints = 0;
   let shortageOne = 0;
   const rows: MatrixRowCapacity[] = matrix.map((row) => {
-    const exactAvailable = bank.filter(
-      (b) => b.type === row.type && b.level === row.level && topicMatches(b.topic, row.topic),
+    const targetTopic = filterTopic && filterTopic !== 'all' ? filterTopic : row.topic;
+    const exactAvailable = scopedBank.filter(
+      (b) => b.type === row.type && b.level === row.level && topicMatches(b.topic, targetTopic),
     ).length;
-    const topicAvailable = bank.filter(
-      (b) => b.type === row.type && topicMatches(b.topic, row.topic),
+    const topicAvailable = scopedBank.filter(
+      (b) => b.type === row.type && topicMatches(b.topic, targetTopic),
     ).length;
     const neededOne = Math.max(1, Math.round(row.count));
     const neededAll = neededOne * Math.max(1, classCount);
@@ -213,54 +245,78 @@ function shuffleArray<T>(items: T[], rng: () => number): T[] {
   return arr;
 }
 
+export interface MatrixShortageDetail {
+  rowId: string;
+  topic: string;
+  level: CognitiveLevel;
+  type: QuestionBankItem['type'];
+  requested: number;
+  picked: number;
+}
+
 /**
- * Generate a randomized exam from the question bank according to a matrix.
+ * Generate a randomized exam strictly from matching topic(s) in the question bank.
  * Automatically shuffles MCQ options A/B/C/D and re-maps the correct answer letter.
+ * Never pulls questions from unrelated topics.
  */
 export function generateExamFromMatrix(
   bank: QuestionBankItem[],
   matrix: ExamMatrixRow[],
   rng: () => number = Math.random,
+  options?: {
+    filterTopic?: string;
+    allowFallbackPlaceholders?: boolean;
+  },
 ): {
   questions: GeneratedExamQuestion[];
   fromBankCount: number;
   fallbackCount: number;
   totalPoints: number;
+  shortages: MatrixShortageDetail[];
 } {
+  const filterTopic = options?.filterTopic && options.filterTopic !== 'all' ? options.filterTopic : undefined;
+  const allowFallbackPlaceholders = options?.allowFallbackPlaceholders ?? false;
+  const scopedBank = filterTopic
+    ? bank.filter((b) => topicMatches(b.topic, filterTopic))
+    : bank;
+
   const usedIds = new Set<string>();
   const generated: GeneratedExamQuestion[] = [];
+  const shortages: MatrixShortageDetail[] = [];
   let fromBankCount = 0;
   let fallbackCount = 0;
   let qNum = 1;
 
   for (const row of matrix) {
     const need = Math.max(1, Math.round(row.count));
+    const targetTopic = filterTopic ?? row.topic;
+
+    // 1. Exact match: same topic + same type + same cognitive level
     const exactPool = shuffleArray(
-      bank.filter(
+      scopedBank.filter(
         (b) =>
           !usedIds.has(b.id) &&
           b.type === row.type &&
           b.level === row.level &&
-          topicMatches(b.topic, row.topic),
+          topicMatches(b.topic, targetTopic),
       ),
       rng,
     );
-    const topicPool = shuffleArray(
-      bank.filter(
+
+    // 2. Same topic + same type (other cognitive levels if exact level runs short)
+    const sameTopicSameTypePool = shuffleArray(
+      scopedBank.filter(
         (b) =>
           !usedIds.has(b.id) &&
           b.type === row.type &&
           b.level !== row.level &&
-          topicMatches(b.topic, row.topic),
+          topicMatches(b.topic, targetTopic),
       ),
       rng,
     );
-    const sameTypePool = shuffleArray(
-      bank.filter((b) => !usedIds.has(b.id) && b.type === row.type),
-      rng,
-    );
 
-    const combined = [...exactPool, ...topicPool, ...sameTypePool];
+    // STRICT TOPIC ISOLATION: Never pull questions from other topics!
+    const combined = [...exactPool, ...sameTopicSameTypePool];
     const picked: QuestionBankItem[] = [];
     for (const candidate of combined) {
       if (picked.length >= need) break;
@@ -307,48 +363,61 @@ export function generateExamFromMatrix(
       }
     }
 
-    while (picked.length < need) {
-      fallbackCount += 1;
-      const idx = picked.length + 1;
-      if (row.type === 'mcq') {
-        generated.push({
-          id: `tpl-${row.id}-${idx}`,
-          subject: 'Tiếng Anh',
-          topic: row.topic,
-          level: row.level,
-          type: 'mcq',
-          prompt: `[Khung mẫu ${LEVEL_LABELS[row.level]}] Câu hỏi ${row.topic} #${idx}`,
-          options: { A: 'Đáp án A', B: 'Đáp án B', C: 'Đáp án C', D: 'Đáp án D' },
-          answer: 'A',
-          createdAt: Date.now(),
-          questionNumber: qNum++,
-          pointsPerQuestion: row.pointsPerQuestion,
-          fromBank: false,
-        });
-      } else {
-        generated.push({
-          id: `tpl-${row.id}-${idx}`,
-          subject: 'Tiếng Anh',
-          topic: row.topic,
-          level: row.level,
-          type: 'tf4',
-          prompt: `[Khung mẫu ${LEVEL_LABELS[row.level]}] Nhận định Đúng/Sai chủ đề ${row.topic}`,
-          statements: { a: 'Ý a', b: 'Ý b', c: 'Ý c', d: 'Ý d' },
-          answer: { a: true, b: false, c: true, d: false },
-          createdAt: Date.now(),
-          questionNumber: qNum++,
-          pointsPerQuestion: row.pointsPerQuestion,
-          fromBank: false,
-        });
+    if (picked.length < need) {
+      shortages.push({
+        rowId: row.id,
+        topic: targetTopic,
+        level: row.level,
+        type: row.type,
+        requested: need,
+        picked: picked.length,
+      });
+
+      if (allowFallbackPlaceholders) {
+        while (picked.length < need) {
+          fallbackCount += 1;
+          const idx = picked.length + 1;
+          if (row.type === 'mcq') {
+            generated.push({
+              id: `tpl-${row.id}-${idx}`,
+              subject: 'Tiếng Anh',
+              topic: targetTopic,
+              level: row.level,
+              type: 'mcq',
+              prompt: `[Khung mẫu ${LEVEL_LABELS[row.level]}] Câu hỏi ${targetTopic} #${idx}`,
+              options: { A: 'Đáp án A', B: 'Đáp án B', C: 'Đáp án C', D: 'Đáp án D' },
+              answer: 'A',
+              createdAt: Date.now(),
+              questionNumber: qNum++,
+              pointsPerQuestion: row.pointsPerQuestion,
+              fromBank: false,
+            });
+          } else {
+            generated.push({
+              id: `tpl-${row.id}-${idx}`,
+              subject: 'Tiếng Anh',
+              topic: targetTopic,
+              level: row.level,
+              type: 'tf4',
+              prompt: `[Khung mẫu ${LEVEL_LABELS[row.level]}] Nhận định Đúng/Sai chủ đề ${targetTopic}`,
+              statements: { a: 'Ý a', b: 'Ý b', c: 'Ý c', d: 'Ý d' },
+              answer: { a: true, b: false, c: true, d: false },
+              createdAt: Date.now(),
+              questionNumber: qNum++,
+              pointsPerQuestion: row.pointsPerQuestion,
+              fromBank: false,
+            });
+          }
+          picked.push(generated[generated.length - 1]);
+        }
       }
-      picked.push(generated[generated.length - 1]);
     }
   }
 
   const totalPoints =
     Math.round(generated.reduce((sum, q) => sum + q.pointsPerQuestion, 0) * 100) / 100;
 
-  return { questions: generated, fromBankCount, fallbackCount, totalPoints };
+  return { questions: generated, fromBankCount, fallbackCount, totalPoints, shortages };
 }
 
 /** Leitner Spaced Repetition update */

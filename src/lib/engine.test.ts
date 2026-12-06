@@ -132,6 +132,54 @@ test('evaluateMatrixCapacity flags shortages when requesting more questions than
   assert.ok(cap.rows[1].shortageOne > 0);
 });
 
+test('generateExamFromMatrix strictly pulls only matching topic questions and never mixes other topics', () => {
+  const customBank = [
+    ...SEED_QUESTION_BANK,
+    {
+      id: 'q-u1-1',
+      subject: 'Tiếng Anh',
+      topic: 'Unit 1: Family Life',
+      level: 'nb' as const,
+      type: 'mcq' as const,
+      prompt: 'My mother usually ___ dinner for the family.',
+      options: { A: 'prepares', B: 'prepare', C: 'preparing', D: 'prepared' },
+      answer: 'A' as const,
+      createdAt: 1,
+    },
+    {
+      id: 'q-u1-2',
+      subject: 'Tiếng Anh',
+      topic: 'Unit 1: Family Life',
+      level: 'th' as const,
+      type: 'mcq' as const,
+      prompt: 'Sharing household chores strengthens family ___.',
+      options: { A: 'bonds', B: 'bricks', C: 'bags', D: 'bells' },
+      answer: 'A' as const,
+      createdAt: 2,
+    },
+  ];
+
+  // Request 4 MCQ questions strictly from 'Unit 1: Family Life' (only 2 exist in bank)
+  const exam = generateExamFromMatrix(
+    customBank,
+    [
+      { id: 'u1-r1', topic: 'Unit 1: Family Life', level: 'nb', type: 'mcq', count: 4, pointsPerQuestion: 2 },
+    ],
+    () => 0.3,
+    { filterTopic: 'Unit 1: Family Life' },
+  );
+
+  // Must return ONLY the 2 questions from 'Unit 1: Family Life' — never pull from Grammar/Vocab!
+  assert.equal(exam.questions.length, 2);
+  assert.equal(exam.fallbackCount, 0);
+  assert.equal(exam.shortages.length, 1);
+  assert.equal(exam.shortages[0].requested, 4);
+  assert.equal(exam.shortages[0].picked, 2);
+  for (const q of exam.questions) {
+    assert.equal(q.topic, 'Unit 1: Family Life');
+  }
+});
+
 test('updateVocabBox advances box on correct and resets to box 1 on wrong', () => {
   const now = 1_700_000_000_000;
   const first = updateVocabBox(undefined, 'w-1', true, now);

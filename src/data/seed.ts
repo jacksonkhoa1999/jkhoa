@@ -1577,5 +1577,12 @@ export function createInitialState(): AppState {
     pronunciationCompleted: 1,
     savedWordIds: ['w-con', 'w-eco'],
     teacherAccount: null,
+    questionTopics: [
+      'Grammar & Tenses',
+      'Vocabulary & Collocations',
+      'Communication & Everyday English',
+      'Sentence Transformation & Clauses',
+      'Reading Comprehension',
+    ],
   };
 }

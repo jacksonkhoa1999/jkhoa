@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Plus, Send, Shuffle, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Filter, Plus, Send, Shuffle, Trash2 } from 'lucide-react';
 import type {
   AppState,
   Assignment,
@@ -11,11 +11,13 @@ import type {
 } from '../types';
 import {
   evaluateMatrixCapacity,
+  foldVietnamese,
   formatCorrectAnswer,
   generateExamFromMatrix,
+  getAvailableTopics,
+  getTopicDisplayLabel,
   LEVEL_LABELS,
-  SKILL_SHORT_LABELS,
-  SKILL_TOPICS,
+  type MatrixShortageDetail,
 } from '../lib/engine';
 import { sfx } from '../lib/audio';
 
@@ -32,10 +34,27 @@ export function TeacherMatrixView({
   onClearPreset,
   onPublishAssignment,
 }: TeacherMatrixViewProps) {
+  const availableTopics = useMemo(
+    () => getAvailableTopics(state.questionBank, state.questionTopics),
+    [state.questionBank, state.questionTopics],
+  );
+
+  const topicQuestionCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const q of state.questionBank) {
+      map.set(foldVietnamese(q.topic), (map.get(foldVietnamese(q.topic)) || 0) + 1);
+    }
+    return map;
+  }, [state.questionBank]);
+
   const [title, setTitle] = useState('Đề kiểm tra tổng hợp từ Ma trận thông minh');
   const [classId, setClassId] = useState(state.classes[0]?.id || 'cls-10a1');
   const [mode, setMode] = useState<AssignmentMode>('exam');
   const [duration, setDuration] = useState(15);
+
+  // Strict source topic lock ('all' = each row picks its own strict topic; specific topic = entire exam pulls ONLY from that topic)
+  const [sourceTopicFilter, setSourceTopicFilter] = useState<string>('all');
+
   const [rows, setRows] = useState<ExamMatrixRow[]>([
     { id: 'm-1', topic: 'Grammar & Tenses', level: 'nb', type: 'mcq', count: 2, pointsPerQuestion: 1 },
     { id: 'm-2', topic: 'Vocabulary & Collocations', level: 'th', type: 'mcq', count: 2, pointsPerQuestion: 1 },
@@ -43,28 +62,77 @@ export function TeacherMatrixView({
     { id: 'm-4', topic: 'Reading Comprehension', level: 'vd', type: 'tf4', count: 1, pointsPerQuestion: 4 },
   ]);
   const [preview, setPreview] = useState<GeneratedExamQuestion[] | null>(null);
+  const [shortages, setShortages] = useState<MatrixShortageDetail[]>([]);
   const [publishedNotice, setPublishedNotice] = useState<string>('');
 
-  // Pre-fill remedial matrix if teacher jumped from Class Weakness Heatmap
+  // Pre-fill matrix when teacher jumps from Question Bank topic or Class Weakness Heatmap
   useEffect(() => {
     if (!presetTopic) return;
-    const shortName = SKILL_SHORT_LABELS[presetTopic] || presetTopic;
-    setTitle(`Đề bù lỗ hổng chuyên đề: ${shortName}`);
-    setMode('practice');
+    const displayLabel = getTopicDisplayLabel(presetTopic);
+    const topicMcqCount = state.questionBank.filter(
+      (q) => q.type === 'mcq' && foldVietnamese(q.topic) === foldVietnamese(presetTopic),
+    ).length;
+    const topicTf4Count = state.questionBank.filter(
+      (q) => q.type === 'tf4' && foldVietnamese(q.topic) === foldVietnamese(presetTopic),
+    ).length;
+
+    setSourceTopicFilter(presetTopic);
+    setTitle(`Đề kiểm tra chuyên đề: ${displayLabel}`);
+    setMode('exam');
     setDuration(15);
-    setRows([
-      { id: `rem-1-${Date.now()}`, topic: presetTopic, level: 'nb', type: 'mcq', count: 1, pointsPerQuestion: 1.5 },
-      { id: `rem-2-${Date.now()}`, topic: presetTopic, level: 'th', type: 'mcq', count: 2, pointsPerQuestion: 2 },
-      { id: `rem-3-${Date.now()}`, topic: presetTopic, level: 'vd', type: 'mcq', count: 1, pointsPerQuestion: 2 },
-      { id: `rem-4-${Date.now()}`, topic: presetTopic, level: 'vd', type: 'tf4', count: 1, pointsPerQuestion: 2.5 },
-    ]);
+
+    const nextRows: ExamMatrixRow[] = [];
+    if (topicMcqCount > 0 || topicTf4Count === 0) {
+      nextRows.push({
+        id: `top-mcq-${Date.now()}`,
+        topic: presetTopic,
+        level: 'nb',
+        type: 'mcq',
+        count: Math.max(1, Math.min(3, topicMcqCount || 2)),
+        pointsPerQuestion: 2,
+      });
+    }
+    if (topicMcqCount >= 4) {
+      nextRows.push({
+        id: `top-mcq-th-${Date.now()}`,
+        topic: presetTopic,
+        level: 'th',
+        type: 'mcq',
+        count: Math.min(2, topicMcqCount - 3),
+        pointsPerQuestion: 2,
+      });
+    }
+    if (topicTf4Count > 0) {
+      nextRows.push({
+        id: `top-tf4-${Date.now()}`,
+        topic: presetTopic,
+        level: 'vd',
+        type: 'tf4',
+        count: 1,
+        pointsPerQuestion: 2,
+      });
+    }
+    setRows(nextRows);
     setPreview(null);
+    setShortages([]);
     onClearPreset();
-  }, [presetTopic, onClearPreset]);
+  }, [presetTopic, onClearPreset, state.questionBank]);
+
+  const handleSelectSourceTopic = (nextTopic: string) => {
+    setSourceTopicFilter(nextTopic);
+    setPreview(null);
+    setShortages([]);
+    setPublishedNotice('');
+    if (nextTopic !== 'all') {
+      const displayLabel = getTopicDisplayLabel(nextTopic);
+      setTitle(`Đề kiểm tra chủ đề: ${displayLabel}`);
+      setRows((prev) => prev.map((r) => ({ ...r, topic: nextTopic })));
+    }
+  };
 
   const capacity = useMemo(
-    () => evaluateMatrixCapacity(state.questionBank, rows, 1),
-    [state.questionBank, rows],
+    () => evaluateMatrixCapacity(state.questionBank, rows, 1, sourceTopicFilter),
+    [state.questionBank, rows, sourceTopicFilter],
   );
 
   const handleUpdateRow = (id: string, patch: Partial<ExamMatrixRow>) => {
@@ -72,11 +140,15 @@ export function TeacherMatrixView({
   };
 
   const handleAddRow = () => {
+    const defaultTopic =
+      sourceTopicFilter !== 'all'
+        ? sourceTopicFilter
+        : availableTopics[rows.length % availableTopics.length] || 'Grammar & Tenses';
     setRows((prev) => [
       ...prev,
       {
         id: `m-${Date.now()}`,
-        topic: SKILL_TOPICS[prev.length % SKILL_TOPICS.length],
+        topic: defaultTopic,
         level: 'th',
         type: 'mcq',
         count: 1,
@@ -87,30 +159,48 @@ export function TeacherMatrixView({
 
   const handleGenerate = () => {
     sfx.pop();
-    const res = generateExamFromMatrix(state.questionBank, rows);
+    const res = generateExamFromMatrix(state.questionBank, rows, Math.random, {
+      filterTopic: sourceTopicFilter,
+    });
     setPreview(res.questions);
+    setShortages(res.shortages);
     setPublishedNotice('');
   };
 
   const handlePublish = () => {
-    const questions = preview || generateExamFromMatrix(state.questionBank, rows).questions;
+    const generatedRes =
+      preview !== null
+        ? { questions: preview, shortages }
+        : generateExamFromMatrix(state.questionBank, rows, Math.random, {
+            filterTopic: sourceTopicFilter,
+          });
+    setShortages(generatedRes.shortages);
+    if (!generatedRes.questions.length) {
+      setPreview([]);
+      return;
+    }
+
+    const topicNote =
+      sourceTopicFilter !== 'all'
+        ? `Chủ đề: ${getTopicDisplayLabel(sourceTopicFilter)}. `
+        : '';
+    const targetCls = state.classes.find((c) => c.id === classId)?.name || classId;
     const newAssignment: Assignment = {
       id: `asg-${Date.now()}`,
       classId,
       title: title.trim() || 'Đề kiểm tra mới',
-      instructions:
-        'Đề được trộn tự động từ Ma trận chuẩn GD&ĐT (tự động đảo đáp án A/B/C/D). Học sinh hoàn thành đúng hạn để cập nhật bản đồ tri thức.',
+      instructions: `${topicNote}Đề được trộn chặt chẽ từ Ngân hàng câu hỏi đúng chủ đề đã chọn (tự động đảo đáp án A/B/C/D).`,
       mode,
       durationMinutes: Math.max(5, duration),
       dueDateLabel: 'Mới phát hành hôm nay',
-      questions,
+      questions: generatedRes.questions,
       createdAt: Date.now(),
     };
     sfx.complete();
     onPublishAssignment(newAssignment);
-    setPreview(questions);
+    setPreview(generatedRes.questions);
     setPublishedNotice(
-      `Đã phát hành "${newAssignment.title}" (${questions.length} câu) tới học sinh lớp ${classId.replace('cls-', '').toUpperCase()}! Hãy chuyển sang vai trò Học sinh -> Bài tập để trải nghiệm.`,
+      `Đã phát hành "${newAssignment.title}" (${generatedRes.questions.length} câu đúng chủ đề) tới lớp ${targetCls}!`,
     );
   };
 
@@ -120,7 +210,7 @@ export function TeacherMatrixView({
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4 dark:border-slate-800">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
-              Trình sinh đề thông minh · Tự động đảo đáp án A/B/C/D
+              Trình sinh đề chuẩn xác · Chỉ lấy câu hỏi đúng chủ đề từ Ngân hàng
             </p>
             <h1 className="mt-0.5 text-2xl font-extrabold text-slate-900 dark:text-white">
               Ma Trận Đề Thi Chuẩn GD&ĐT
@@ -139,6 +229,44 @@ export function TeacherMatrixView({
                 {capacity.totalPoints} đ
               </p>
             </div>
+          </div>
+        </div>
+
+        {/* Strict Source Topic Lock Banner */}
+        <div className="mt-5 rounded-xl border border-blue-200/80 bg-blue-50/50 p-4 dark:border-blue-900/60 dark:bg-blue-950/25">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Filter className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              <div>
+                <label
+                  htmlFor="matrix-source-topic"
+                  className="block text-xs font-extrabold text-blue-900 dark:text-blue-200"
+                >
+                  Chọn chủ đề nguồn từ Ngân hàng câu hỏi
+                </label>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                  Khi chọn 1 chủ đề cố định, Ma trận sẽ <strong>chỉ lấy đúng các câu hỏi thuộc chủ đề đó</strong> trong Ngân hàng, không bao giờ trộn lẫn chủ đề khác.
+                </p>
+              </div>
+            </div>
+            <select
+              id="matrix-source-topic"
+              value={sourceTopicFilter}
+              onChange={(e) => handleSelectSourceTopic(e.target.value)}
+              className="min-w-[260px] rounded-xl border border-blue-300 bg-white px-3.5 py-2 text-xs font-extrabold text-slate-900 dark:border-blue-800 dark:bg-slate-900 dark:text-white"
+            >
+              <option value="all">
+                Nhiều chủ đề (mỗi dòng tự chọn đúng chủ đề riêng)
+              </option>
+              {availableTopics.map((t) => {
+                const count = topicQuestionCounts.get(foldVietnamese(t)) || 0;
+                return (
+                  <option key={t} value={t}>
+                    Chỉ lấy chủ đề: {getTopicDisplayLabel(t)} ({count} câu trong kho)
+                  </option>
+                );
+              })}
+            </select>
           </div>
         </div>
 
@@ -205,12 +333,12 @@ export function TeacherMatrixView({
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-slate-100 text-xs font-semibold text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                <th className="pb-2.5 pr-3">Chuyên đề</th>
+                <th className="pb-2.5 pr-3">Chủ đề câu hỏi</th>
                 <th className="px-2 pb-2.5">Mức độ</th>
                 <th className="px-2 pb-2.5">Dạng câu</th>
                 <th className="px-2 pb-2.5">Số câu</th>
                 <th className="px-2 pb-2.5">Điểm/câu</th>
-                <th className="px-2 pb-2.5">Kho sẵn có</th>
+                <th className="px-2 pb-2.5">Kho đúng chủ đề</th>
                 <th className="pb-2.5 pl-2 text-right">Xóa</th>
               </tr>
             </thead>
@@ -218,19 +346,24 @@ export function TeacherMatrixView({
               {rows.map((row) => {
                 const capRow = capacity.rows.find((c) => c.rowId === row.id);
                 const ok = capRow ? capRow.shortageOne === 0 : true;
+                const locked = sourceTopicFilter !== 'all';
                 return (
                   <tr key={row.id}>
                     <td className="py-2.5 pr-3">
                       <select
-                        value={row.topic}
+                        disabled={locked}
+                        value={locked ? sourceTopicFilter : row.topic}
                         onChange={(e) => handleUpdateRow(row.id, { topic: e.target.value })}
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800 disabled:opacity-75 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                       >
-                        {SKILL_TOPICS.map((t) => (
-                          <option key={t} value={t}>
-                            {SKILL_SHORT_LABELS[t]}
-                          </option>
-                        ))}
+                        {availableTopics.map((t) => {
+                          const cnt = topicQuestionCounts.get(foldVietnamese(t)) || 0;
+                          return (
+                            <option key={t} value={t}>
+                              {getTopicDisplayLabel(t)} ({cnt} câu)
+                            </option>
+                          );
+                        })}
                       </select>
                     </td>
                     <td className="px-2 py-2.5">
@@ -264,7 +397,7 @@ export function TeacherMatrixView({
                       <input
                         type="number"
                         min={1}
-                        max={10}
+                        max={20}
                         value={row.count}
                         onChange={(e) =>
                           handleUpdateRow(row.id, { count: Math.max(1, Number(e.target.value) || 1) })
@@ -288,8 +421,14 @@ export function TeacherMatrixView({
                       />
                     </td>
                     <td className="px-2 py-2.5 font-mono-num text-xs font-bold">
-                      <span className={ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
-                        {capRow?.exactAvailable ?? 0} khớp · {capRow?.topicAvailable ?? 0} cùng chủ đề
+                      <span
+                        className={
+                          ok
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }
+                      >
+                        {capRow?.exactAvailable ?? 0} khớp mức · {capRow?.topicAvailable ?? 0} trong chủ đề
                       </span>
                     </td>
                     <td className="py-2.5 pl-2 text-right">
@@ -340,6 +479,24 @@ export function TeacherMatrixView({
           </div>
         </div>
 
+        {/* Strict Topic Shortage Alert */}
+        {shortages.length > 0 && (
+          <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div className="space-y-1">
+              <p className="font-extrabold">
+                Một số dòng ma trận vượt quá số câu hiện có trong đúng chủ đề:
+              </p>
+              {shortages.map((s) => (
+                <p key={s.rowId}>
+                  • Chủ đề <strong>{getTopicDisplayLabel(s.topic)}</strong> ({s.type === 'tf4' ? 'Đúng/Sai 4 ý' : 'Trắc nghiệm'}): yêu cầu {s.requested} câu, ngân hàng hiện có{' '}
+                  <strong>{s.picked} câu</strong> (đã giữ nghiêm chỉ lấy câu đúng chủ đề, không trộn chủ đề khác).
+                </p>
+              ))}
+            </div>
+          </div>
+        )}
+
         {publishedNotice && (
           <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs font-bold text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
             <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -349,34 +506,44 @@ export function TeacherMatrixView({
       </div>
 
       {/* Generated Exam Preview */}
-      {preview && (
+      {preview !== null && (
         <section className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#161B22]">
           <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-            Bản xem trước đề vừa trộn ({preview.length} câu · Đã đảo đáp án A/B/C/D)
+            Bản xem trước đề vừa trộn ({preview.length} câu đúng chủ đề · Đã đảo đáp án A/B/C/D)
           </h2>
-          <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
-            {preview.map((q) => (
-              <div key={q.questionNumber} className="py-3.5 first:pt-0 last:pb-0">
-                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  Câu {q.questionNumber} · {SKILL_SHORT_LABELS[q.topic] || q.topic} · {LEVEL_LABELS[q.level]} ·{' '}
-                  <span className="font-mono-num">{q.pointsPerQuestion} điểm</span>
-                </p>
-                <p className="mt-1 text-sm font-bold text-slate-900 dark:text-white">{q.prompt}</p>
-                {q.type === 'mcq' && q.options && (
-                  <div className="mt-2 grid grid-cols-2 gap-1.5 text-xs text-slate-700 dark:text-slate-300">
-                    {(['A', 'B', 'C', 'D'] as const).map((l) => (
-                      <p key={l}>
-                        <strong>{l}.</strong> {q.options![l]}
-                      </p>
-                    ))}
-                  </div>
-                )}
-                <p className="mt-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                  Đáp án sau khi đảo: {formatCorrectAnswer(q)}
-                </p>
-              </div>
-            ))}
-          </div>
+          {preview.length === 0 ? (
+            <p className="mt-3 text-xs font-semibold text-amber-700 dark:text-amber-400">
+              Không tìm thấy câu hỏi nào khớp đúng chủ đề và dạng câu đã chọn trong Ngân hàng câu hỏi. Hãy thêm câu hỏi vào chủ đề này trong mục Ngân hàng câu hỏi trước.
+            </p>
+          ) : (
+            <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+              {preview.map((q) => (
+                <div key={q.questionNumber} className="py-3.5 first:pt-0 last:pb-0">
+                  <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Câu {q.questionNumber} ·{' '}
+                    <strong className="text-blue-700 dark:text-blue-400">
+                      {getTopicDisplayLabel(q.topic)}
+                    </strong>{' '}
+                    · {LEVEL_LABELS[q.level]} ·{' '}
+                    <span className="font-mono-num">{q.pointsPerQuestion} điểm</span>
+                  </p>
+                  <p className="mt-1 text-sm font-bold text-slate-900 dark:text-white">{q.prompt}</p>
+                  {q.type === 'mcq' && q.options && (
+                    <div className="mt-2 grid grid-cols-2 gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+                      {(['A', 'B', 'C', 'D'] as const).map((l) => (
+                        <p key={l}>
+                          <strong>{l}.</strong> {q.options![l]}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                  <p className="mt-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                    Đáp án sau khi đảo: {formatCorrectAnswer(q)}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
     </div>
