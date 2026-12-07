@@ -45,6 +45,8 @@ export interface StudentRecord {
   weakTopic: string;
   passwordSalt?: string;
   passwordHash?: string;
+  accessKey?: string;
+  issuedPassword?: string;
   createdAt?: number;
 }
 

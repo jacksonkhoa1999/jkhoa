@@ -1,0 +1,499 @@
+{
+  "entities": {
+    "TeacherWorkspace": {
+      "title": "TeacherWorkspace",
+      "description": "Root classroom workspace owned by an authenticated teacher",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "bundleId": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]+$"
+        },
+        "questionTopics": {
+          "type": "array",
+          "description": "Bounded list of up to 50 question bank topic labels"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "displayName", "bundleId", "questionTopics", "createdAt", "updatedAt"]
+    },
+    "ClassRoomDoc": {
+      "title": "ClassRoomDoc",
+      "description": "A classroom group managed by a teacher",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "toneIndex": {
+          "type": "number"
+        },
+        "avgScore": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "description", "toneIndex", "avgScore", "createdAt", "updatedAt"]
+    },
+    "StudentAccountDoc": {
+      "title": "StudentAccountDoc",
+      "description": "Private teacher-managed student roster record with hashed credentials",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9._\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "passwordSalt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "passwordHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "accessKey": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "issuedPassword": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "weeklyXp": {
+          "type": "number"
+        },
+        "streak": {
+          "type": "number"
+        },
+        "avgScore": {
+          "type": "number"
+        },
+        "companionSpecies": {
+          "type": "string",
+          "enum": ["hoalan", "thuyquy", "mochac", "kimmieu"]
+        },
+        "companionStage": {
+          "type": "number"
+        },
+        "weakTopic": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "username",
+        "classId",
+        "weeklyXp",
+        "streak",
+        "avgScore",
+        "companionSpecies",
+        "companionStage",
+        "weakTopic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QuestionItemDoc": {
+      "title": "QuestionItemDoc",
+      "description": "Question bank item owned by a teacher",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "level": {
+          "type": "string",
+          "enum": ["nb", "th", "vd", "vdc"]
+        },
+        "type": {
+          "type": "string",
+          "enum": ["mcq", "tf4"]
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "options": {
+          "type": "object"
+        },
+        "statements": {
+          "type": "object"
+        },
+        "answer": {
+          "type": "object"
+        },
+        "explanation": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "subject", "topic", "level", "type", "prompt", "createdAt", "updatedAt"]
+    },
+    "VocabSetDoc": {
+      "title": "VocabSetDoc",
+      "description": "Vocabulary set managed by a teacher",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "partName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "hue": {
+          "type": "number"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "words": {
+          "type": "array",
+          "description": "Bounded list of up to 200 vocabulary word maps"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "topic", "partName", "hue", "sortOrder", "words", "createdAt", "updatedAt"]
+    },
+    "AssignmentDoc": {
+      "title": "AssignmentDoc",
+      "description": "Published exam or homework assignment",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "instructions": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["homework", "practice", "exam"]
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "dueDateLabel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "questions": {
+          "type": "array",
+          "description": "Bounded list of up to 100 exam questions"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "classId",
+        "title",
+        "instructions",
+        "mode",
+        "durationMinutes",
+        "dueDateLabel",
+        "questions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentAccessPass": {
+      "title": "StudentAccessPass",
+      "description": "Cryptographic single-document login pass keyed by SHA-256(username + password); non-enumerable and contains zero PII",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9._\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "className": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "bundleId": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]+$"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "studentId",
+        "studentName",
+        "username",
+        "classId",
+        "className",
+        "bundleId",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClassroomCurriculumBundle": {
+      "title": "ClassroomCurriculumBundle",
+      "description": "Published educational curriculum bundle (classes, vocab sets, assignments, announcements) keyed by unguessable bundleId; zero student PII",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teacherName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "classes": {
+          "type": "array",
+          "description": "Bounded list of up to 100 classroom summaries"
+        },
+        "vocabSets": {
+          "type": "array",
+          "description": "Bounded list of up to 50 vocabulary sets"
+        },
+        "assignments": {
+          "type": "array",
+          "description": "Bounded list of up to 60 assignments"
+        },
+        "announcements": {
+          "type": "array",
+          "description": "Bounded list of up to 50 announcements"
+        },
+        "questionTopics": {
+          "type": "array",
+          "description": "Bounded list of up to 50 topic names"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "teacherName",
+        "classes",
+        "vocabSets",
+        "assignments",
+        "announcements",
+        "questionTopics",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/teachers/{teacherId}": {
+      "schema": "TeacherWorkspace",
+      "description": "Root workspace for an authenticated teacher"
+    },
+    "/teachers/{teacherId}/classes/{classId}": {
+      "schema": "ClassRoomDoc",
+      "description": "Classroom groups belonging to a teacher"
+    },
+    "/teachers/{teacherId}/students/{studentId}": {
+      "schema": "StudentAccountDoc",
+      "description": "Private student accounts and hashed credentials owned by a teacher"
+    },
+    "/teachers/{teacherId}/questions/{questionId}": {
+      "schema": "QuestionItemDoc",
+      "description": "Teacher question bank items organized by topic"
+    },
+    "/teachers/{teacherId}/vocabSets/{setId}": {
+      "schema": "VocabSetDoc",
+      "description": "Teacher-managed vocabulary sets"
+    },
+    "/teachers/{teacherId}/assignments/{assignmentId}": {
+      "schema": "AssignmentDoc",
+      "description": "Teacher-published assignments and exams"
+    },
+    "/studentAccess/{accessKey}": {
+      "schema": "StudentAccessPass",
+      "description": "Non-enumerable cryptographic pass allowing a student to log in cross-device using their teacher-issued username and password"
+    },
+    "/classroomBundles/{bundleId}": {
+      "schema": "ClassroomCurriculumBundle",
+      "description": "Non-enumerable published curriculum bundle fetched by students after cryptographic pass verification"
+    }
+  }
+}

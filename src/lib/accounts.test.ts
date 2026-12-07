@@ -8,11 +8,13 @@ import {
   buildCredentialsExcelBytes,
   buildSampleExcelBytes,
   buildUniqueUsername,
+  computeStudentAccessKey,
   createTeacherAccount,
   escapeCsvCell,
   parseExcelWorkbook,
   parseStudentImportGrid,
   parseStudentImportText,
+  reissueStudentCredentials,
   removeStudentsByIds,
   verifyPassword,
 } from './accounts';
@@ -164,3 +166,50 @@ test('escapeCsvCell and buildCredentialsExcelBytes neutralize spreadsheet formul
   const rows = XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1 });
   assert.equal(rows[1][0], "'=SUM(A1:A2)");
 });
+
+test('computeStudentAccessKey generates deterministic 64-hex key resilient to @prefix and whitespace', async () => {
+  const k1 = await computeStudentAccessKey('baoan.10a1', 'an2026');
+  const k2 = await computeStudentAccessKey('  @BaoAn.10A1 ', '  an2026  ');
+  const kWrong = await computeStudentAccessKey('baoan.10a1', 'an2027');
+
+  assert.match(k1, /^[a-f0-9]{64}$/);
+  assert.equal(k1, k2);
+  assert.notEqual(k1, kWrong);
+});
+
+test('buildBulkStudentAccounts attaches matching accessKey and reissueStudentCredentials upgrades legacy records', async () => {
+  const res = await buildBulkStudentAccounts({
+    rows: [{ line: 1, fullName: 'Lê Minh Khôi', username: 'khoi10a1', password: 'mk 2026 ', className: '10A1' }],
+    defaultClassId: 'cls-10a1',
+    existingStudents: [],
+    existingClasses: SEED_CLASSES,
+  });
+
+  const stu = res.createdStudents[0];
+  assert.ok(stu.accessKey);
+  assert.equal(stu.issuedPassword, 'mk 2026');
+  assert.equal(stu.issuedPassword, res.credentials[0].password);
+  assert.equal(await verifyPassword(stu.issuedPassword!, stu.passwordSalt, stu.passwordHash), true);
+  assert.equal(stu.accessKey, await computeStudentAccessKey('khoi10a1', stu.issuedPassword!));
+
+  // Simulate legacy local student without accessKey
+  const legacy = { ...stu, accessKey: undefined, issuedPassword: undefined };
+  const reissued = await reissueStudentCredentials([legacy], SEED_CLASSES);
+  assert.equal(reissued.updates.length, 1);
+  assert.equal(reissued.credentials.length, 1);
+  assert.equal(reissued.updates[0].issuedPassword, reissued.credentials[0].password);
+  assert.match(reissued.updates[0].accessKey, /^[a-f0-9]{64}$/);
+  assert.equal(
+    reissued.updates[0].accessKey,
+    await computeStudentAccessKey(legacy.username, reissued.updates[0].issuedPassword),
+  );
+  assert.equal(
+    await verifyPassword(
+      reissued.updates[0].issuedPassword,
+      reissued.updates[0].salt,
+      reissued.updates[0].hash,
+    ),
+    true,
+  );
+});
+

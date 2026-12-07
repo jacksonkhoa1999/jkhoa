@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   BookMarked,
   BookOpen,
@@ -50,6 +51,20 @@ import {
   updateVocabBox,
 } from './lib/engine';
 import { isSoundEnabled, setSoundEnabled, sfx } from './lib/audio';
+import { auth, signInTeacherWithGoogle } from './firebase';
+import {
+  deleteClassFromCloud,
+  ensureAndLoadTeacherWorkspace,
+  publishClassroomBundle,
+  syncAssignmentToCloud,
+  syncClassToCloud,
+  syncDeleteStudentsFromCloud,
+  syncStudentPasswordResetToCloud,
+  syncStudentToCloud,
+  syncVocabSetToCloud,
+  syncWorkspaceSnapshotToCloud,
+  type ClassroomBundleData,
+} from './lib/cloudSync';
 import { AuthPortalView } from './components/AuthPortalView';
 import { StudentTodayView } from './components/StudentTodayView';
 import { LearningPathView } from './components/LearningPathView';
@@ -116,6 +131,70 @@ export default function App() {
   });
   const [muted, setMuted] = useState<boolean>(() => !isSoundEnabled());
   const [resetConfirm, setResetConfirm] = useState(false);
+
+  // Firebase Cloud Sync state (Teacher Google Auth + Firestore Workspace)
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudBundleId, setCloudBundleId] = useState<string>('');
+  const [cloudSyncing, setCloudSyncing] = useState<boolean>(false);
+  const [cloudError, setCloudError] = useState<string>('');
+  const stateRef = useRef<AppState>(state);
+  stateRef.current = state;
+
+  // Track Firebase Auth state for Teacher Cloud Sync
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setCloudUser(user);
+      if (!user) {
+        setCloudBundleId('');
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Load & merge cloud teacher workspace when Teacher signs in via Google
+  useEffect(() => {
+    if (!cloudUser || !cloudUser.emailVerified) return;
+    let cancelled = false;
+    setCloudSyncing(true);
+    setCloudError('');
+    void ensureAndLoadTeacherWorkspace(
+      cloudUser.uid,
+      cloudUser.displayName || cloudUser.email || 'Giáo viên',
+      stateRef.current,
+    )
+      .then(({ bundleId, mergedPatch }) => {
+        if (cancelled) return;
+        setCloudBundleId(bundleId);
+        setState((prev) => ({ ...prev, ...mergedPatch }));
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('Cloud workspace sync failed:', err);
+        setCloudError('Không thể đồng bộ đám mây lúc này. Dữ liệu vẫn được lưu trên thiết bị.');
+      })
+      .finally(() => {
+        if (!cancelled) setCloudSyncing(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudUser?.uid, cloudUser?.emailVerified]);
+
+  // Instant same-browser multi-tab sync (e.g. Teacher tab creates student -> Student tab sees immediately)
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== STORAGE_KEY || !e.newValue) return;
+      try {
+        const parsed = JSON.parse(e.newValue) as Partial<AppState>;
+        const seed = createInitialState();
+        setState({ ...seed, ...parsed });
+      } catch {
+        // ignore malformed storage
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -202,6 +281,112 @@ export default function App() {
 
   const handleResetTeacherAccount = () => {
     setState((prev) => ({ ...prev, teacherAccount: null }));
+  };
+
+  const handleTeacherGoogleLogin = async () => {
+    setCloudError('');
+    setCloudSyncing(true);
+    try {
+      let user = cloudUser;
+      if (!user) {
+        const res = await signInTeacherWithGoogle();
+        user = res.user;
+      }
+      if (!user) return;
+      const displayName = user.displayName || user.email?.split('@')[0] || 'Giáo viên';
+      const { bundleId, mergedPatch } = await ensureAndLoadTeacherWorkspace(
+        user.uid,
+        displayName,
+        stateRef.current,
+      );
+      setCloudBundleId(bundleId);
+      setState((prev) => ({ ...prev, ...mergedPatch, role: 'teacher' }));
+      sfx.correct();
+      handleLoginSuccess({
+        role: 'teacher',
+        userId: user.uid,
+        name: displayName,
+        username: user.email || 'giaovien',
+        loggedInAt: Date.now(),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
+        setCloudError('Bạn đã đóng cửa sổ đăng nhập Google.');
+      } else {
+        setCloudError('Đăng nhập Google không thành công. Hãy cho phép cửa sổ popup và thử lại.');
+      }
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const handleConnectCloudInTeacher = async () => {
+    setCloudError('');
+    setCloudSyncing(true);
+    try {
+      const res = await signInTeacherWithGoogle();
+      const user = res.user;
+      if (!user) return;
+      const displayName = user.displayName || session?.name || 'Giáo viên';
+      const { bundleId, mergedPatch } = await ensureAndLoadTeacherWorkspace(
+        user.uid,
+        displayName,
+        stateRef.current,
+      );
+      setCloudBundleId(bundleId);
+      setState((prev) => ({ ...prev, ...mergedPatch }));
+      sfx.complete();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('popup-closed-by-user')) {
+        setCloudError('Đã hủy kết nối Google.');
+      } else {
+        setCloudError('Không thể kết nối Google Đám mây. Vui lòng thử lại.');
+      }
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const handleForceSyncCloud = async () => {
+    if (!cloudUser || !cloudBundleId) return;
+    setCloudError('');
+    setCloudSyncing(true);
+    try {
+      const teacherName = cloudUser.displayName || session?.name || 'Giáo viên';
+      await syncWorkspaceSnapshotToCloud(cloudUser.uid, cloudBundleId, teacherName, stateRef.current);
+      sfx.complete();
+    } catch (err) {
+      console.error('Force cloud sync failed:', err);
+      setCloudError('Đồng bộ đám mây tạm thời thất bại. Vui lòng thử lại.');
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const handleApplyCloudBundle = (
+    bundle: ClassroomBundleData,
+    studentInfo: { id: string; name: string; username: string; classId: string },
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      studentName: studentInfo.name,
+      studentClassId: studentInfo.classId,
+      classes: bundle.classes.length > 0 ? bundle.classes : prev.classes,
+      vocabSets: bundle.vocabSets.length > 0 ? bundle.vocabSets : prev.vocabSets,
+      assignments: bundle.assignments.length > 0 ? bundle.assignments : prev.assignments,
+      announcements: bundle.announcements.length > 0 ? bundle.announcements : prev.announcements,
+      questionTopics: bundle.questionTopics.length > 0 ? bundle.questionTopics : prev.questionTopics,
+    }));
+  };
+
+  const runCloudTask = (task: () => Promise<void>) => {
+    if (!cloudUser || !cloudBundleId) return;
+    void task().catch((err) => {
+      console.error('Background cloud sync error:', err);
+      setCloudError('Một thay đổi chưa đồng bộ được lên đám mây. Hãy bấm "Đồng bộ ngay".');
+    });
   };
 
   const handleToggleSound = () => {
@@ -536,62 +721,155 @@ export default function App() {
   };
 
   const handlePublishAssignment = (asg: Assignment) => {
-    setState((prev) => ({
-      ...prev,
-      assignments: [asg, ...prev.assignments],
-    }));
+    setState((prev) => {
+      const next: AppState = {
+        ...prev,
+        assignments: [asg, ...prev.assignments],
+      };
+      runCloudTask(async () => {
+        if (!cloudUser || !cloudBundleId) return;
+        await syncAssignmentToCloud(cloudUser.uid, asg);
+        await publishClassroomBundle(
+          cloudUser.uid,
+          cloudBundleId,
+          cloudUser.displayName || session?.name || 'Giáo viên',
+          next,
+        );
+      });
+      return next;
+    });
   };
 
   const handleAddVocabWord = (setId: string, word: VocabWord) => {
-    setState((prev) => ({
-      ...prev,
-      vocabSets: prev.vocabSets.map((s) =>
+    setState((prev) => {
+      const nextSets = prev.vocabSets.map((s) =>
         s.id === setId ? { ...s, words: [...s.words, word] } : s,
-      ),
-    }));
+      );
+      const next: AppState = { ...prev, vocabSets: nextSets };
+      const updatedSet = nextSets.find((s) => s.id === setId);
+      if (updatedSet) {
+        runCloudTask(async () => {
+          if (!cloudUser || !cloudBundleId) return;
+          await syncVocabSetToCloud(cloudUser.uid, updatedSet);
+          await publishClassroomBundle(
+            cloudUser.uid,
+            cloudBundleId,
+            cloudUser.displayName || session?.name || 'Giáo viên',
+            next,
+          );
+        });
+      }
+      return next;
+    });
   };
 
   const handleImportVocabWords = (setId: string, words: VocabWord[]) => {
     if (!words.length) return;
-    setState((prev) => ({
-      ...prev,
-      vocabSets: prev.vocabSets.map((s) =>
+    setState((prev) => {
+      const nextSets = prev.vocabSets.map((s) =>
         s.id === setId ? { ...s, words: [...s.words, ...words] } : s,
-      ),
-    }));
+      );
+      const next: AppState = { ...prev, vocabSets: nextSets };
+      const updatedSet = nextSets.find((s) => s.id === setId);
+      if (updatedSet) {
+        runCloudTask(async () => {
+          if (!cloudUser || !cloudBundleId) return;
+          await syncVocabSetToCloud(cloudUser.uid, updatedSet);
+          await publishClassroomBundle(
+            cloudUser.uid,
+            cloudBundleId,
+            cloudUser.displayName || session?.name || 'Giáo viên',
+            next,
+          );
+        });
+      }
+      return next;
+    });
   };
 
   const handleCreateVocabSet = (newSet: VocabSet) => {
-    setState((prev) => ({
-      ...prev,
-      vocabSets: [...prev.vocabSets, newSet],
-    }));
+    setState((prev) => {
+      const next: AppState = {
+        ...prev,
+        vocabSets: [...prev.vocabSets, newSet],
+      };
+      runCloudTask(async () => {
+        if (!cloudUser || !cloudBundleId) return;
+        await syncVocabSetToCloud(cloudUser.uid, newSet);
+        await publishClassroomBundle(
+          cloudUser.uid,
+          cloudBundleId,
+          cloudUser.displayName || session?.name || 'Giáo viên',
+          next,
+        );
+      });
+      return next;
+    });
   };
 
   const handleDeleteVocabWord = (setId: string, wordId: string) => {
-    setState((prev) => ({
-      ...prev,
-      vocabSets: prev.vocabSets.map((s) =>
+    setState((prev) => {
+      const nextSets = prev.vocabSets.map((s) =>
         s.id === setId ? { ...s, words: s.words.filter((w) => w.id !== wordId) } : s,
-      ),
-    }));
+      );
+      const next: AppState = { ...prev, vocabSets: nextSets };
+      const updatedSet = nextSets.find((s) => s.id === setId);
+      if (updatedSet) {
+        runCloudTask(async () => {
+          if (!cloudUser || !cloudBundleId) return;
+          await syncVocabSetToCloud(cloudUser.uid, updatedSet);
+          await publishClassroomBundle(
+            cloudUser.uid,
+            cloudBundleId,
+            cloudUser.displayName || session?.name || 'Giáo viên',
+            next,
+          );
+        });
+      }
+      return next;
+    });
   };
 
   const handlePublishAnnouncement = (title: string, body: string, classId: string | null) => {
-    setState((prev) => ({
-      ...prev,
-      announcements: [
-        { id: `ann-${Date.now()}`, classId, title, body, pinned: false, createdAt: Date.now() },
-        ...prev.announcements,
-      ],
-    }));
+    setState((prev) => {
+      const next: AppState = {
+        ...prev,
+        announcements: [
+          { id: `ann-${Date.now()}`, classId, title, body, pinned: false, createdAt: Date.now() },
+          ...prev.announcements,
+        ],
+      };
+      runCloudTask(async () => {
+        if (!cloudUser || !cloudBundleId) return;
+        await publishClassroomBundle(
+          cloudUser.uid,
+          cloudBundleId,
+          cloudUser.displayName || session?.name || 'Giáo viên',
+          next,
+        );
+      });
+      return next;
+    });
   };
 
   const handleCreateClass = (cls: ClassRoom) => {
-    setState((prev) => ({
-      ...prev,
-      classes: [...prev.classes, cls],
-    }));
+    setState((prev) => {
+      const next: AppState = {
+        ...prev,
+        classes: [...prev.classes, cls],
+      };
+      runCloudTask(async () => {
+        if (!cloudUser || !cloudBundleId) return;
+        await syncClassToCloud(cloudUser.uid, cls);
+        await publishClassroomBundle(
+          cloudUser.uid,
+          cloudBundleId,
+          cloudUser.displayName || session?.name || 'Giáo viên',
+          next,
+        );
+      });
+      return next;
+    });
   };
 
   const handleDeleteClass = (classId: string, deleteStudentsToo: boolean) => {
@@ -599,17 +877,43 @@ export default function App() {
       const remainingClasses = prev.classes.filter((c) => c.id !== classId);
       if (!remainingClasses.length) return prev;
       const fallbackClassId = remainingClasses[0].id;
+      const removedStudents = deleteStudentsToo
+        ? prev.students.filter((s) => s.classId === classId)
+        : [];
+      const movedStudents = deleteStudentsToo
+        ? []
+        : prev.students
+            .filter((s) => s.classId === classId)
+            .map((s) => ({ ...s, classId: fallbackClassId }));
       const nextStudents = deleteStudentsToo
         ? prev.students.filter((s) => s.classId !== classId)
         : prev.students.map((s) => (s.classId === classId ? { ...s, classId: fallbackClassId } : s));
-      return {
+      const nextClasses = remainingClasses.map((cls) => ({
+        ...cls,
+        studentCount: nextStudents.filter((s) => s.classId === cls.id).length,
+      }));
+      const next: AppState = {
         ...prev,
         students: nextStudents,
-        classes: remainingClasses.map((cls) => ({
-          ...cls,
-          studentCount: nextStudents.filter((s) => s.classId === cls.id).length,
-        })),
+        classes: nextClasses,
       };
+      runCloudTask(async () => {
+        if (!cloudUser || !cloudBundleId) return;
+        await deleteClassFromCloud(cloudUser.uid, classId);
+        if (removedStudents.length > 0) {
+          await syncDeleteStudentsFromCloud(cloudUser.uid, removedStudents);
+        }
+        for (const moved of movedStudents) {
+          await syncStudentToCloud(cloudUser.uid, cloudBundleId, moved, nextClasses);
+        }
+        await publishClassroomBundle(
+          cloudUser.uid,
+          cloudBundleId,
+          cloudUser.displayName || session?.name || 'Giáo viên',
+          next,
+        );
+      });
+      return next;
     });
   };
 
@@ -618,14 +922,29 @@ export default function App() {
       const nextStudents = prev.students.map((s) =>
         s.id === studentId ? { ...s, classId: targetClassId } : s,
       );
-      return {
+      const nextClasses = prev.classes.map((cls) => ({
+        ...cls,
+        studentCount: nextStudents.filter((s) => s.classId === cls.id).length,
+      }));
+      const next: AppState = {
         ...prev,
         students: nextStudents,
-        classes: prev.classes.map((cls) => ({
-          ...cls,
-          studentCount: nextStudents.filter((s) => s.classId === cls.id).length,
-        })),
+        classes: nextClasses,
       };
+      const moved = nextStudents.find((s) => s.id === studentId);
+      if (moved) {
+        runCloudTask(async () => {
+          if (!cloudUser || !cloudBundleId) return;
+          await syncStudentToCloud(cloudUser.uid, cloudBundleId, moved, nextClasses);
+          await publishClassroomBundle(
+            cloudUser.uid,
+            cloudBundleId,
+            cloudUser.displayName || session?.name || 'Giáo viên',
+            next,
+          );
+        });
+      }
+      return next;
     });
   };
 
@@ -633,39 +952,144 @@ export default function App() {
     setState((prev) => {
       const mergedClasses = [...prev.classes, ...newClasses];
       const mergedStudents = [...newStudents, ...prev.students];
-      return {
+      const nextClasses = mergedClasses.map((cls) => ({
+        ...cls,
+        studentCount: mergedStudents.filter((s) => s.classId === cls.id).length,
+      }));
+      const next: AppState = {
         ...prev,
-        classes: mergedClasses.map((cls) => ({
-          ...cls,
-          studentCount: mergedStudents.filter((s) => s.classId === cls.id).length,
-        })),
+        classes: nextClasses,
         students: mergedStudents,
       };
+      runCloudTask(async () => {
+        if (!cloudUser || !cloudBundleId) return;
+        for (const cls of newClasses) {
+          await syncClassToCloud(cloudUser.uid, cls);
+        }
+        for (const stu of newStudents) {
+          await syncStudentToCloud(cloudUser.uid, cloudBundleId, stu, nextClasses);
+        }
+        await publishClassroomBundle(
+          cloudUser.uid,
+          cloudBundleId,
+          cloudUser.displayName || session?.name || 'Giáo viên',
+          next,
+        );
+      });
+      return next;
     });
   };
 
   const handleDeleteStudents = (ids: string[]) => {
     const removeSet = new Set(ids);
     setState((prev) => {
+      const removed = prev.students.filter((s) => removeSet.has(s.id));
       const remaining = removeStudentsByIds(prev.students, removeSet);
-      return {
+      const nextClasses = prev.classes.map((cls) => ({
+        ...cls,
+        studentCount: remaining.filter((s) => s.classId === cls.id).length,
+      }));
+      const next: AppState = {
         ...prev,
         students: remaining,
-        classes: prev.classes.map((cls) => ({
-          ...cls,
-          studentCount: remaining.filter((s) => s.classId === cls.id).length,
-        })),
+        classes: nextClasses,
+      };
+      runCloudTask(async () => {
+        if (!cloudUser || !cloudBundleId) return;
+        await syncDeleteStudentsFromCloud(cloudUser.uid, removed);
+        await publishClassroomBundle(
+          cloudUser.uid,
+          cloudBundleId,
+          cloudUser.displayName || session?.name || 'Giáo viên',
+          next,
+        );
+      });
+      return next;
+    });
+  };
+
+  const handleUpdateStudentPassword = (
+    studentId: string,
+    salt: string,
+    hash: string,
+    accessKey: string,
+    issuedPassword: string,
+  ) => {
+    setState((prev) => {
+      const oldStu = prev.students.find((s) => s.id === studentId);
+      const nextStudents = prev.students.map((s) =>
+        s.id === studentId
+          ? { ...s, passwordSalt: salt, passwordHash: hash, accessKey, issuedPassword }
+          : s,
+      );
+      if (oldStu) {
+        runCloudTask(async () => {
+          if (!cloudUser || !cloudBundleId) return;
+          await syncStudentPasswordResetToCloud(
+            cloudUser.uid,
+            cloudBundleId,
+            oldStu,
+            oldStu.accessKey,
+            salt,
+            hash,
+            accessKey,
+            issuedPassword,
+            prev.classes,
+          );
+        });
+      }
+      return {
+        ...prev,
+        students: nextStudents,
       };
     });
   };
 
-  const handleUpdateStudentPassword = (studentId: string, salt: string, hash: string) => {
-    setState((prev) => ({
-      ...prev,
-      students: prev.students.map((s) =>
-        s.id === studentId ? { ...s, passwordSalt: salt, passwordHash: hash } : s,
-      ),
-    }));
+  const handleBatchUpdateStudentPasswords = (
+    updates: {
+      studentId: string;
+      salt: string;
+      hash: string;
+      accessKey: string;
+      issuedPassword: string;
+    }[],
+  ) => {
+    if (!updates.length) return;
+    const byId = new Map(updates.map((u) => [u.studentId, u]));
+    setState((prev) => {
+      const oldMap = new Map(prev.students.map((s) => [s.id, s]));
+      const nextStudents = prev.students.map((s) => {
+        const u = byId.get(s.id);
+        return u
+          ? {
+              ...s,
+              passwordSalt: u.salt,
+              passwordHash: u.hash,
+              accessKey: u.accessKey,
+              issuedPassword: u.issuedPassword,
+            }
+          : s;
+      });
+      runCloudTask(async () => {
+        if (!cloudUser || !cloudBundleId) return;
+        for (const u of updates) {
+          const oldStu = oldMap.get(u.studentId);
+          if (!oldStu) continue;
+          await syncStudentPasswordResetToCloud(
+            cloudUser.uid,
+            cloudBundleId,
+            oldStu,
+            oldStu.accessKey,
+            u.salt,
+            u.hash,
+            u.accessKey,
+            u.issuedPassword,
+            prev.classes,
+          );
+        }
+      });
+      return { ...prev, students: nextStudents };
+    });
   };
 
   // Show dual Teacher/Student login portal when not authenticated
@@ -674,9 +1098,14 @@ export default function App() {
       <AuthPortalView
         state={state}
         darkMode={darkMode}
+        cloudTeacherEmail={cloudUser?.email || null}
+        cloudBusy={cloudSyncing}
+        cloudError={cloudError}
         onToggleDark={() => setDarkMode((d) => !d)}
         onSetupTeacher={handleSetupTeacher}
         onResetTeacherAccount={handleResetTeacherAccount}
+        onTeacherGoogleLogin={handleTeacherGoogleLogin}
+        onApplyCloudBundle={handleApplyCloudBundle}
         onLoginSuccess={handleLoginSuccess}
       />
     );
@@ -983,6 +1412,11 @@ export default function App() {
                 {teacherTab === 'students' && (
                   <TeacherStudentsView
                     state={state}
+                    cloudTeacherEmail={cloudUser?.email || null}
+                    cloudSyncing={cloudSyncing}
+                    cloudError={cloudError}
+                    onConnectCloud={handleConnectCloudInTeacher}
+                    onForceSyncCloud={handleForceSyncCloud}
                     onCreateRemedialExam={(topic) => {
                       setMatrixPresetTopic(topic);
                       setTeacherTab('matrix');
@@ -990,6 +1424,7 @@ export default function App() {
                     onAddStudents={handleAddStudents}
                     onDeleteStudents={handleDeleteStudents}
                     onUpdateStudentPassword={handleUpdateStudentPassword}
+                    onBatchUpdateStudentPasswords={handleBatchUpdateStudentPasswords}
                   />
                 )}
               </>

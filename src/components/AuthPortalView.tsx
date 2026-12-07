@@ -2,10 +2,12 @@ import { useState } from 'react';
 import {
   ArrowRight,
   BookOpenCheck,
+  Cloud,
   Eye,
   EyeOff,
   GraduationCap,
   KeyRound,
+  Loader2,
   Moon,
   ShieldCheck,
   Sun,
@@ -13,23 +15,34 @@ import {
 } from 'lucide-react';
 import type { AppState, AuthSession, TeacherAccount } from '../types';
 import { createTeacherAccount, normalizeUsername, verifyPassword } from '../lib/accounts';
+import { authenticateStudentFromCloud, type ClassroomBundleData } from '../lib/cloudSync';
 import { sfx } from '../lib/audio';
 
 interface AuthPortalViewProps {
   state: AppState;
   darkMode: boolean;
+  cloudTeacherEmail: string | null;
+  cloudBusy: boolean;
+  cloudError: string;
   onToggleDark: () => void;
   onSetupTeacher: (account: TeacherAccount) => void;
   onResetTeacherAccount: () => void;
+  onTeacherGoogleLogin: () => Promise<void>;
+  onApplyCloudBundle: (bundle: ClassroomBundleData, studentInfo: { id: string; name: string; username: string; classId: string }) => void;
   onLoginSuccess: (session: AuthSession) => void;
 }
 
 export function AuthPortalView({
   state,
   darkMode,
+  cloudTeacherEmail,
+  cloudBusy,
+  cloudError,
   onToggleDark,
   onSetupTeacher,
   onResetTeacherAccount,
+  onTeacherGoogleLogin,
+  onApplyCloudBundle,
   onLoginSuccess,
 }: AuthPortalViewProps) {
   // Optional ?mode=student or ?mode=teacher focus
@@ -68,16 +81,43 @@ export function AuthPortalView({
     e.preventDefault();
     setStuError('');
     const cleanUser = normalizeUsername(stuUsername);
-    if (!cleanUser || !stuPassword) {
+    const cleanPass = stuPassword.trim();
+    if (!cleanUser || !cleanPass) {
       setStuError('Vui lòng nhập đầy đủ Tên đăng nhập và Mật khẩu do giáo viên cấp.');
       return;
     }
     setStuBusy(true);
     try {
+      // 1. Check Cloud Firestore first so students can log in from ANY device/browser
+      const cloudMatch = await authenticateStudentFromCloud(cleanUser, cleanPass);
+      if (cloudMatch) {
+        if (cloudMatch.bundle) {
+          onApplyCloudBundle(cloudMatch.bundle, {
+            id: cloudMatch.pass.studentId,
+            name: cloudMatch.pass.studentName,
+            username: cloudMatch.pass.username,
+            classId: cloudMatch.pass.classId,
+          });
+        }
+        sfx.correct();
+        onLoginSuccess({
+          role: 'student',
+          userId: cloudMatch.pass.studentId,
+          name: cloudMatch.pass.studentName,
+          username: cloudMatch.pass.username,
+          classId: cloudMatch.pass.classId,
+          loggedInAt: Date.now(),
+        });
+        return;
+      }
+
+      // 2. Fallback: check local browser roster (same-device or offline mode)
       const student = state.students.find((s) => s.username.toLowerCase() === cleanUser);
       if (!student) {
         sfx.wrong();
-        setStuError('Không tìm thấy tài khoản học sinh này. Hãy kiểm tra lại tên đăng nhập.');
+        setStuError(
+          'Không tìm thấy tài khoản hoặc mật khẩu chưa khớp. Hãy kiểm tra lại Tên đăng nhập/Mật khẩu (nếu học viên dùng máy khác, giáo viên cần bật Đồng bộ Đám mây bằng Google trước).',
+        );
         return;
       }
       if (!student.passwordHash || !student.passwordSalt) {
@@ -87,10 +127,13 @@ export function AuthPortalView({
         );
         return;
       }
-      const ok = await verifyPassword(stuPassword, student.passwordSalt, student.passwordHash);
+      const ok =
+        (await verifyPassword(cleanPass, student.passwordSalt, student.passwordHash)) ||
+        (cleanPass !== stuPassword &&
+          (await verifyPassword(stuPassword, student.passwordSalt, student.passwordHash)));
       if (!ok) {
         sfx.wrong();
-        setStuError('Mật khẩu chưa chính xác. Vui lòng thử lại.');
+        setStuError('Mật khẩu chưa chính xác. Vui lòng kiểm tra kỹ chữ hoa/thường và thử lại.');
         return;
       }
       sfx.correct();
@@ -128,7 +171,8 @@ export function AuthPortalView({
     e.preventDefault();
     setTeaError('');
     const cleanUser = normalizeUsername(teaUsername);
-    if (!cleanUser || !teaPassword) {
+    const cleanPass = teaPassword.trim();
+    if (!cleanUser || !cleanPass) {
       setTeaError('Vui lòng nhập Tên đăng nhập và Mật khẩu.');
       return;
     }
@@ -137,15 +181,15 @@ export function AuthPortalView({
     try {
       if (!state.teacherAccount) {
         // First-run Teacher account setup
-        if (teaPassword.length < 6) {
+        if (cleanPass.length < 6) {
           setTeaError('Mật khẩu giáo viên cần có ít nhất 6 ký tự.');
           return;
         }
-        if (teaPassword !== teaConfirmPass) {
+        if (cleanPass !== teaConfirmPass.trim()) {
           setTeaError('Mật khẩu xác nhận không khớp.');
           return;
         }
-        const created = await createTeacherAccount(teaName, cleanUser, teaPassword);
+        const created = await createTeacherAccount(teaName, cleanUser, cleanPass);
         onSetupTeacher(created);
         sfx.complete();
         onLoginSuccess({
@@ -162,11 +206,18 @@ export function AuthPortalView({
           setTeaError('Tên đăng nhập giáo viên chưa đúng.');
           return;
         }
-        const ok = await verifyPassword(
-          teaPassword,
-          state.teacherAccount.passwordSalt,
-          state.teacherAccount.passwordHash,
-        );
+        const ok =
+          (await verifyPassword(
+            cleanPass,
+            state.teacherAccount.passwordSalt,
+            state.teacherAccount.passwordHash,
+          )) ||
+          (cleanPass !== teaPassword &&
+            (await verifyPassword(
+              teaPassword,
+              state.teacherAccount.passwordSalt,
+              state.teacherAccount.passwordHash,
+            )));
         if (!ok) {
           sfx.wrong();
           setTeaError('Mật khẩu giáo viên chưa chính xác.');
@@ -351,8 +402,17 @@ export function AuthPortalView({
                     disabled={stuBusy}
                     className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-extrabold text-white transition hover:bg-blue-700 disabled:opacity-50"
                   >
-                    <UserCheck className="h-4 w-4" />
-                    Đăng nhập Học sinh
+                    {stuBusy ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Đang kiểm tra tài khoản...
+                      </>
+                    ) : (
+                      <>
+                        <UserCheck className="h-4 w-4" />
+                        Đăng nhập Học sinh
+                      </>
+                    )}
                   </button>
                 </form>
               </div>
@@ -399,12 +459,42 @@ export function AuthPortalView({
                 </div>
 
                 <p className="mt-3 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                  {state.teacherAccount
-                    ? 'Quản lý danh sách học viên, tạo tài khoản đơn lẻ hoặc nhập hàng loạt từ danh sách, xóa học viên, soạn ngân hàng đề và ma trận kiểm tra.'
-                    : 'Chưa có mật khẩu giáo viên trên thiết bị này. Hãy đặt tên đăng nhập và mật khẩu riêng của bạn để kích hoạt phiên Giáo viên.'}
+                  Đăng nhập Giáo viên bằng Google để tự động đồng bộ tài khoản học sinh, lớp học, từ vựng và đề thi lên đám mây — học sinh đăng nhập được từ mọi thiết bị.
                 </p>
 
-                <form onSubmit={handleTeacherSubmit} className="mt-6 space-y-4">
+                {/* Cloud Google Sign-In for Teachers */}
+                <div className="mt-5">
+                  <button
+                    type="button"
+                    disabled={cloudBusy}
+                    onClick={() => void onTeacherGoogleLogin()}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-extrabold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {cloudBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Cloud className="h-4 w-4" />
+                    )}
+                    {cloudTeacherEmail
+                      ? `Vào phiên Giáo viên (${cloudTeacherEmail})`
+                      : 'Đăng nhập Giáo viên bằng Google'}
+                  </button>
+                  {cloudError && (
+                    <p className="mt-2 rounded-xl bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                      {cloudError}
+                    </p>
+                  )}
+                </div>
+
+                <div className="my-5 flex items-center gap-3">
+                  <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Hoặc dùng mật khẩu nội bộ trên máy này
+                  </span>
+                  <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                </div>
+
+                <form onSubmit={handleTeacherSubmit} className="space-y-4">
                   {!state.teacherAccount && (
                     <div>
                       <label

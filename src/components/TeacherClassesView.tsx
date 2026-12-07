@@ -2,8 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
+  Check,
   CheckCircle2,
   Copy,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   FolderPlus,
   KeyRound,
@@ -18,6 +21,7 @@ import {
 import type { AppState, ClassRoom, StudentRecord } from '../types';
 import {
   buildBulkStudentAccounts,
+  computeStudentAccessKey,
   createSalt,
   generateTempPassword,
   hashPassword,
@@ -34,7 +38,13 @@ interface TeacherClassesViewProps {
   onAddStudents: (students: StudentRecord[], newClasses: ClassRoom[]) => void;
   onDeleteStudents: (ids: string[]) => void;
   onMoveStudentToClass: (studentId: string, targetClassId: string) => void;
-  onUpdateStudentPassword: (studentId: string, salt: string, hash: string) => void;
+  onUpdateStudentPassword: (
+    studentId: string,
+    salt: string,
+    hash: string,
+    accessKey: string,
+    issuedPassword: string,
+  ) => void;
   onOpenBulkImport: () => void;
 }
 
@@ -71,6 +81,10 @@ export function TeacherClassesView({
   // Recent created/reset credential banner
   const [recentCred, setRecentCred] = useState<CreatedStudentCredential | null>(null);
   const [copyFeedback, setCopyFeedback] = useState('');
+
+  // Roster password visibility & per-row copy state
+  const [showPasswords, setShowPasswords] = useState(true);
+  const [copiedPassId, setCopiedPassId] = useState<string | null>(null);
 
   // Inline confirmation dialogs (zero window.confirm)
   const [deleteStudentsDialog, setDeleteStudentsDialog] = useState<string[] | null>(null);
@@ -216,7 +230,8 @@ export function TeacherClassesView({
     const newPass = generateTempPassword(8);
     const salt = createSalt();
     const hash = await hashPassword(newPass, salt);
-    onUpdateStudentPassword(stu.id, salt, hash);
+    const accessKey = await computeStudentAccessKey(stu.username, newPass);
+    onUpdateStudentPassword(stu.id, salt, hash, accessKey, newPass);
     setRecentCred({
       id: stu.id,
       name: stu.name,
@@ -225,6 +240,19 @@ export function TeacherClassesView({
       className: activeClass?.name || stu.classId,
     });
     sfx.correct();
+  };
+
+  const handleCopyOnePassword = async (stu: StudentRecord) => {
+    if (!stu.issuedPassword) return;
+    try {
+      await navigator.clipboard.writeText(stu.issuedPassword);
+      setCopiedPassId(stu.id);
+      window.setTimeout(() => {
+        setCopiedPassId((prev) => (prev === stu.id ? null : prev));
+      }, 2000);
+    } catch {
+      // Clipboard blocked in current context
+    }
   };
 
   const handleCopyCred = async () => {
@@ -621,10 +649,29 @@ export function TeacherClassesView({
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-sm text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-hidden dark:border-slate-700 dark:bg-slate-900 dark:text-white"
               />
             </div>
-            <span className="font-mono-num text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Đã tích: <strong className="text-slate-900 dark:text-white">{visibleSelectedIds.length}</strong>/
-              {classStudents.length}
-            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setShowPasswords((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {showPasswords ? (
+                  <>
+                    <EyeOff className="h-3.5 w-3.5 text-slate-500" />
+                    Ẩn mật khẩu
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                    Hiện mật khẩu
+                  </>
+                )}
+              </button>
+              <span className="font-mono-num text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Đã tích: <strong className="text-slate-900 dark:text-white">{visibleSelectedIds.length}</strong>/
+                {classStudents.length}
+              </span>
+            </div>
           </div>
 
           {classStudents.length === 0 ? (
@@ -648,6 +695,7 @@ export function TeacherClassesView({
                       />
                     </th>
                     <th className="py-3 pr-4">Học sinh & Tài khoản</th>
+                    <th className="py-3 pr-4">Mật khẩu</th>
                     <th className="py-3 pr-4">Trạng thái đăng nhập</th>
                     <th className="py-3 pr-4">Chuyển lớp</th>
                     <th className="py-3 text-right">Thao tác</th>
@@ -683,6 +731,37 @@ export function TeacherClassesView({
                               </p>
                             </div>
                           </div>
+                        </td>
+                        <td className="py-3 pr-4">
+                          {stu.issuedPassword ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <span
+                                data-testid={`class-student-password-${stu.username}`}
+                                className="rounded-md bg-emerald-50 px-2 py-0.5 font-mono-num text-xs font-extrabold tracking-wide text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                              >
+                                {showPasswords ? stu.issuedPassword : '••••••••'}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`Sao chép mật khẩu của ${stu.name}`}
+                                title="Sao chép mật khẩu"
+                                onClick={() => void handleCopyOnePassword(stu)}
+                                className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                              >
+                                {copiedPassId === stu.id ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          ) : hasPassword ? (
+                            <span className="text-xs italic text-slate-400 dark:text-slate-500">
+                              Đã ẩn (bấm Cấp lại MK)
+                            </span>
+                          ) : (
+                            <span className="text-xs text-slate-400 dark:text-slate-500">Chưa cấp</span>
+                          )}
                         </td>
                         <td className="py-3 pr-4 text-xs">
                           {hasPassword ? (

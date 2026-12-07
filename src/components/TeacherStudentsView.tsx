@@ -1,11 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Cloud,
+  CloudOff,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   KeyRound,
+  Loader2,
   RefreshCw,
   Search,
   Trash2,
@@ -19,6 +25,7 @@ import {
   buildCredentialsCsv,
   buildCredentialsExcelBytes,
   buildSampleExcelBytes,
+  computeStudentAccessKey,
   createSalt,
   generateTempPassword,
   gridToTsv,
@@ -27,6 +34,7 @@ import {
   MAX_IMPORT_ROWS,
   parseExcelWorkbook,
   parseStudentImportText,
+  reissueStudentCredentials,
   type CreatedStudentCredential,
   type ParsedSheetData,
 } from '../lib/accounts';
@@ -36,10 +44,30 @@ import { CompanionSvg } from './CompanionSvg';
 
 interface TeacherStudentsViewProps {
   state: AppState;
+  cloudTeacherEmail: string | null;
+  cloudSyncing: boolean;
+  cloudError: string;
+  onConnectCloud: () => Promise<void>;
+  onForceSyncCloud: () => Promise<void>;
   onCreateRemedialExam: (topic: string) => void;
   onAddStudents: (students: StudentRecord[], newClasses: ClassRoom[]) => void;
   onDeleteStudents: (ids: string[]) => void;
-  onUpdateStudentPassword: (studentId: string, salt: string, hash: string) => void;
+  onUpdateStudentPassword: (
+    studentId: string,
+    salt: string,
+    hash: string,
+    accessKey: string,
+    issuedPassword: string,
+  ) => void;
+  onBatchUpdateStudentPasswords: (
+    updates: {
+      studentId: string;
+      salt: string;
+      hash: string;
+      accessKey: string;
+      issuedPassword: string;
+    }[],
+  ) => void;
 }
 
 const SAMPLE_IMPORT_TEXT = [
@@ -52,10 +80,16 @@ const SAMPLE_IMPORT_TEXT = [
 
 export function TeacherStudentsView({
   state,
+  cloudTeacherEmail,
+  cloudSyncing,
+  cloudError,
+  onConnectCloud,
+  onForceSyncCloud,
   onCreateRemedialExam,
   onAddStudents,
   onDeleteStudents,
   onUpdateStudentPassword,
+  onBatchUpdateStudentPasswords,
 }: TeacherStudentsViewProps) {
   const [subTab, setSubTab] = useState<'roster' | 'create' | 'import'>('roster');
 
@@ -92,6 +126,10 @@ export function TeacherStudentsView({
   // Newly created credentials panel (shown once after single/bulk creation or password reset)
   const [recentCredentials, setRecentCredentials] = useState<CreatedStudentCredential[]>([]);
   const [copyFeedback, setCopyFeedback] = useState('');
+
+  // Roster password visibility & per-row copy feedback
+  const [showPasswords, setShowPasswords] = useState(true);
+  const [copiedPassId, setCopiedPassId] = useState<string | null>(null);
 
   // Filtered students list
   const filteredStudents = useMemo(() => {
@@ -326,7 +364,8 @@ export function TeacherStudentsView({
     const newPass = generateTempPassword(8);
     const salt = createSalt();
     const hash = await hashPassword(newPass, salt);
-    onUpdateStudentPassword(stu.id, salt, hash);
+    const accessKey = await computeStudentAccessKey(stu.username, newPass);
+    onUpdateStudentPassword(stu.id, salt, hash, accessKey, newPass);
     const clsName = state.classes.find((c) => c.id === stu.classId)?.name || stu.classId;
     setRecentCredentials([
       {
@@ -338,6 +377,48 @@ export function TeacherStudentsView({
       },
     ]);
     sfx.correct();
+  };
+
+  const handleCopyOnePassword = async (stu: StudentRecord) => {
+    if (!stu.issuedPassword) return;
+    try {
+      await navigator.clipboard.writeText(stu.issuedPassword);
+      setCopiedPassId(stu.id);
+      window.setTimeout(() => {
+        setCopiedPassId((prev) => (prev === stu.id ? null : prev));
+      }, 2000);
+    } catch {
+      // Clipboard blocked in current context
+    }
+  };
+
+  const exportableCredentials = useMemo<CreatedStudentCredential[]>(() => {
+    return filteredStudents
+      .filter((s) => Boolean(s.issuedPassword))
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        username: s.username,
+        password: s.issuedPassword as string,
+        className: state.classes.find((c) => c.id === s.classId)?.name || s.classId,
+      }));
+  }, [filteredStudents, state.classes]);
+
+  const legacyStudentsNeedingKey = useMemo(
+    () => state.students.filter((s) => Boolean(s.passwordHash) && !s.accessKey),
+    [state.students],
+  );
+  const cloudReadyCount = useMemo(
+    () => state.students.filter((s) => Boolean(s.accessKey)).length,
+    [state.students],
+  );
+
+  const handleReissueLegacyAccounts = async () => {
+    if (!legacyStudentsNeedingKey.length) return;
+    const res = await reissueStudentCredentials(legacyStudentsNeedingKey, state.classes);
+    onBatchUpdateStudentPasswords(res.updates);
+    setRecentCredentials(res.credentials);
+    sfx.complete();
   };
 
   const handleCopyCredentials = async () => {
@@ -415,6 +496,93 @@ export function TeacherStudentsView({
             ))}
           </div>
         </div>
+
+        {/* Cross-Device Cloud Sync Bar */}
+        <div
+          className={`mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs md:flex-nowrap ${
+            cloudTeacherEmail
+              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200'
+              : 'border-amber-200 bg-amber-50/80 text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200'
+          }`}
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            {cloudTeacherEmail ? (
+              <Cloud className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <CloudOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            )}
+            <div>
+              {cloudTeacherEmail ? (
+                <>
+                  <p className="font-extrabold">
+                    Đồng bộ Đám mây đang bật ({cloudTeacherEmail}) ·{' '}
+                    <span className="font-mono-num">{cloudReadyCount}</span> tài khoản sẵn sàng đăng nhập từ mọi thiết bị
+                  </p>
+                  <p className="mt-0.5 opacity-80">
+                    Mọi tài khoản bạn tạo hoặc cấp lại mật khẩu đều tự động lưu lên đám mây để học sinh đăng nhập ngay trên điện thoại hoặc máy tính riêng.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="font-extrabold">
+                    Chưa bật Đồng bộ Đám mây — Học sinh trên máy/điện thoại khác sẽ chưa đăng nhập được
+                  </p>
+                  <p className="mt-0.5 opacity-85">
+                    Hiện tài khoản học viên chỉ lưu trên trình duyệt này. Hãy kết nối tài khoản Google Giáo viên để đồng bộ ngay toàn bộ danh sách học sinh lên đám mây.
+                  </p>
+                </>
+              )}
+              {cloudError && (
+                <p className="mt-1 font-bold text-rose-600 dark:text-rose-400">{cloudError}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {cloudTeacherEmail ? (
+              <>
+                {legacyStudentsNeedingKey.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={cloudSyncing}
+                    onClick={() => void handleReissueLegacyAccounts()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 py-1.5 font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    Cấp lại MK & Đồng bộ {legacyStudentsNeedingKey.length} TK cũ
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={cloudSyncing}
+                  onClick={() => void onForceSyncCloud()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-1.5 font-bold text-emerald-800 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300"
+                >
+                  {cloudSyncing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  {cloudSyncing ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={cloudSyncing}
+                onClick={() => void onConnectCloud()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 font-extrabold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {cloudSyncing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Cloud className="h-3.5 w-3.5" />
+                )}
+                Kết nối Đám mây (Google)
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Transient Handoff Box for Newly Created / Reset Credentials */}
@@ -428,7 +596,7 @@ export function TeacherStudentsView({
                   Đã tạo/cấp mật khẩu cho {recentCredentials.length} học sinh
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400">
-                  Học sinh có thể đăng xuất và đăng nhập ngay ở ô <strong>Tài khoản Học sinh</strong> bằng thông tin dưới đây. Hãy lưu lại trước khi đóng bảng này.
+                  Học sinh có thể đăng xuất và đăng nhập ngay ở ô <strong>Tài khoản Học sinh</strong> bằng thông tin dưới đây. Mật khẩu cũng luôn hiển thị tại cột <strong>Mật khẩu</strong> trong danh sách bên dưới để giáo viên tra cứu lại.
                 </p>
               </div>
             </div>
@@ -537,8 +705,42 @@ export function TeacherStudentsView({
               </select>
             </div>
 
-            {/* Bulk Delete Controls */}
+            {/* Password Visibility, Export & Bulk Delete Controls */}
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowPasswords((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {showPasswords ? (
+                  <>
+                    <EyeOff className="h-3.5 w-3.5 text-slate-500" />
+                    Ẩn mật khẩu
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                    Hiện mật khẩu
+                  </>
+                )}
+              </button>
+
+              {exportableCredentials.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleDownloadExcel(
+                      'danh-sach-tai-khoan-hoc-sinh.xlsx',
+                      buildCredentialsExcelBytes(exportableCredentials),
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Xuất Excel TK & MK
+                </button>
+              )}
+
               <span className="font-mono-num text-xs font-semibold text-slate-500 dark:text-slate-400">
                 Đã tích: <strong className="text-slate-900 dark:text-white">{visibleSelectedIds.length}</strong>/
                 {filteredStudents.length}
@@ -596,6 +798,7 @@ export function TeacherStudentsView({
                     </th>
                     <th className="py-3 pr-4">Học viên & Tài khoản</th>
                     <th className="px-3 py-3">Lớp</th>
+                    <th className="px-3 py-3">Mật khẩu</th>
                     <th className="px-3 py-3">Trạng thái đăng nhập</th>
                     <th className="px-3 py-3">XP · Chuỗi</th>
                     <th className="px-3 py-3">Cần củng cố</th>
@@ -644,11 +847,54 @@ export function TeacherStudentsView({
                         <td className="px-3 py-3.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
                           {cls?.name.split(' - ')[0] || stu.classId}
                         </td>
+                        <td className="px-3 py-3.5">
+                          {stu.issuedPassword ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <span
+                                data-testid={`student-password-${stu.username}`}
+                                className="rounded-md bg-emerald-50 px-2 py-0.5 font-mono-num text-xs font-extrabold tracking-wide text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                              >
+                                {showPasswords ? stu.issuedPassword : '••••••••'}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`Sao chép mật khẩu của ${stu.name}`}
+                                title="Sao chép mật khẩu"
+                                onClick={() => void handleCopyOnePassword(stu)}
+                                className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                              >
+                                {copiedPassId === stu.id ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          ) : hasPassword ? (
+                            <span className="text-xs italic text-slate-400 dark:text-slate-500">
+                              Đã ẩn (bấm Cấp lại MK)
+                            </span>
+                          ) : (
+                            <span className="text-xs text-slate-400 dark:text-slate-500">Chưa cấp</span>
+                          )}
+                        </td>
                         <td className="px-3 py-3.5 text-xs font-bold">
                           {hasPassword ? (
-                            <span className="text-emerald-600 dark:text-emerald-400">
-                              Đã cấp mật khẩu
-                            </span>
+                            stu.accessKey ? (
+                              cloudTeacherEmail ? (
+                                <span className="text-emerald-600 dark:text-emerald-400">
+                                  Sẵn sàng mọi thiết bị
+                                </span>
+                              ) : (
+                                <span className="text-amber-600 dark:text-amber-400">
+                                  Đã cấp MK (chỉ máy này)
+                                </span>
+                              )
+                            ) : (
+                              <span className="text-amber-600 dark:text-amber-400">
+                                MK cũ (cần cấp lại để đồng bộ)
+                              </span>
+                            )
                           ) : (
                             <span className="text-slate-400 dark:text-slate-500">
                               Chưa cấp mật khẩu

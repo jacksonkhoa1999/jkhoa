@@ -99,6 +99,39 @@ export async function verifyPassword(
   return diff === 0;
 }
 
+/**
+ * Compute a deterministic 64-char hex SHA-256 access key from normalized username + trimmed password.
+ * Used as the non-enumerable Firestore document ID in `/studentAccess/{accessKey}` so students can
+ * authenticate from any device without exposing any password hashes or user lists.
+ */
+export async function computeStudentAccessKey(username: string, password: string): Promise<string> {
+  const cleanUser = normalizeUsername(username);
+  const cleanPass = String(password ?? '').trim();
+  const payload = `stanhngu-access-v1:${cleanUser}:${cleanPass}`;
+  const data = new TextEncoder().encode(payload);
+
+  if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.subtle) {
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  // Deterministic 64-hex fallback for non-secure HTTP contexts lacking crypto.subtle
+  let acc = '';
+  for (let round = 0; round < 4; round++) {
+    let h1 = (0xdeadbeef ^ data.length ^ (round * 0x9e3779b1)) >>> 0;
+    let h2 = (0x41c6ce57 ^ data.length ^ (round * 0x85ebca6b)) >>> 0;
+    for (let i = 0; i < data.length; i++) {
+      const ch = data[i];
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    acc += (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+  }
+  return acc.slice(0, 64);
+}
+
 export async function createTeacherAccount(
   name: string,
   username: string,
@@ -459,6 +492,7 @@ export async function buildBulkStudentAccounts(params: {
 
     const salt = createSalt();
     const passwordHash = await hashPassword(plainPassword, salt);
+    const accessKey = await computeStudentAccessKey(username, plainPassword);
     const id = `stu-${Date.now()}-${i}-${Math.floor(Math.random() * 1000)}`;
 
     createdStudents.push({
@@ -474,6 +508,8 @@ export async function buildBulkStudentAccounts(params: {
       weakTopic: 'Grammar & Tenses',
       passwordSalt: salt,
       passwordHash,
+      accessKey,
+      issuedPassword: plainPassword,
       createdAt: Date.now(),
     });
 
@@ -487,6 +523,42 @@ export async function buildBulkStudentAccounts(params: {
   }
 
   return { createdStudents, createdClasses, credentials };
+}
+
+/** Generate fresh passwords + SHA-256 cloud accessKeys for students missing cloud login keys */
+export async function reissueStudentCredentials(
+  students: StudentRecord[],
+  classes: ClassRoom[],
+): Promise<{
+  updates: { studentId: string; salt: string; hash: string; accessKey: string; issuedPassword: string }[];
+  credentials: CreatedStudentCredential[];
+}> {
+  const updates: {
+    studentId: string;
+    salt: string;
+    hash: string;
+    accessKey: string;
+    issuedPassword: string;
+  }[] = [];
+  const credentials: CreatedStudentCredential[] = [];
+
+  for (const stu of students) {
+    const newPass = generateTempPassword(8);
+    const salt = createSalt();
+    const hash = await hashPassword(newPass, salt);
+    const accessKey = await computeStudentAccessKey(stu.username, newPass);
+    const clsName = classes.find((c) => c.id === stu.classId)?.name || stu.classId;
+    updates.push({ studentId: stu.id, salt, hash, accessKey, issuedPassword: newPass });
+    credentials.push({
+      id: stu.id,
+      name: stu.name,
+      username: stu.username,
+      password: newPass,
+      className: clsName,
+    });
+  }
+
+  return { updates, credentials };
 }
 
 /** Remove checked/selected student IDs from roster */
