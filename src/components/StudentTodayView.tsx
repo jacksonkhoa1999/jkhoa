@@ -49,10 +49,29 @@ export function StudentTodayView({
     [state.submissions, state.vocabProgress, state.mistakes],
   );
 
-  const weakestAxis = useMemo(
-    () => [...radarAxes].sort((a, b) => a.score - b.score)[0],
+  const hasRadarData = useMemo(
+    () => radarAxes.some((a) => a.sampleSize > 0),
     [radarAxes],
   );
+
+  const weakestAxis = useMemo(
+    () => (hasRadarData ? [...radarAxes].filter((a) => a.sampleSize > 0).sort((a, b) => a.score - b.score)[0] : null),
+    [radarAxes, hasRadarData],
+  );
+
+  const strongestAxis = useMemo(
+    () => (hasRadarData ? [...radarAxes].filter((a) => a.sampleSize > 0).sort((a, b) => b.score - a.score)[0] : null),
+    [radarAxes, hasRadarData],
+  );
+
+  const hasAnyProgress =
+    state.submissions.length > 0 ||
+    Object.keys(state.pathProgress).length > 0 ||
+    Object.keys(state.vocabProgress).length > 0 ||
+    state.totalXp > 0;
+
+  const currentClassName =
+    state.classes.find((c) => c.id === state.studentClassId)?.name.split(' - ')[0] || 'Lớp học';
 
   const unresolvedMistakes = useMemo(
     () => state.mistakes.filter((m) => !m.resolved),
@@ -116,16 +135,25 @@ export function StudentTodayView({
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-2">
               <p className="text-xs font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
-                Lớp 10A1 · Hôm nay học gì
+                {currentClassName} · Hôm nay học gì
               </p>
               <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
-                Chào {state.studentName.split(' ').slice(-2).join(' ')}, sẵn sàng giữ chuỗi {state.streakDays} ngày?
+                {state.streakDays > 0
+                  ? `Chào ${state.studentName.split(' ').slice(-2).join(' ')}, sẵn sàng giữ chuỗi ${state.streakDays} ngày?`
+                  : `Chào ${state.studentName.split(' ').slice(-2).join(' ')}, sẵn sàng bắt đầu bài học đầu tiên?`}
               </h1>
               <p className="max-w-xl text-sm text-slate-600 dark:text-slate-400">
-                Chặng tiếp theo: <strong className="text-slate-900 dark:text-slate-100">{nextSet?.title}</strong> · Kỹ năng cần ưu tiên:{' '}
-                <strong className="text-amber-700 dark:text-amber-400">
-                  {weakestAxis ? `${weakestAxis.shortLabel} (${weakestAxis.score}%)` : 'Ngữ pháp'}
-                </strong>
+                Chặng tiếp theo: <strong className="text-slate-900 dark:text-slate-100">{nextSet?.title}</strong> ·{' '}
+                {weakestAxis ? (
+                  <>
+                    Kỹ năng cần ưu tiên:{' '}
+                    <strong className="text-amber-700 dark:text-amber-400">
+                      {weakestAxis.shortLabel} ({weakestAxis.score}%)
+                    </strong>
+                  </>
+                ) : (
+                  <span>Chưa có bài tập hoàn thành · Bắt đầu luyện tập để ghi nhận tiến độ</span>
+                )}
               </p>
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <button
@@ -316,18 +344,26 @@ export function StudentTodayView({
           </div>
 
           <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
-            <span className="text-slate-600 dark:text-slate-400">
-              Mạnh nhất:{' '}
-              <strong className="text-emerald-700 dark:text-emerald-400">
-                {[...radarAxes].sort((a, b) => b.score - a.score)[0]?.shortLabel}
-              </strong>
-            </span>
-            <span className="text-slate-600 dark:text-slate-400">
-              Cần củng cố:{' '}
-              <strong className="text-amber-700 dark:text-amber-400">
-                {weakestAxis?.shortLabel}
-              </strong>
-            </span>
+            {hasRadarData ? (
+              <>
+                <span className="text-slate-600 dark:text-slate-400">
+                  Mạnh nhất:{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-400">
+                    {strongestAxis?.shortLabel}
+                  </strong>
+                </span>
+                <span className="text-slate-600 dark:text-slate-400">
+                  Cần củng cố:{' '}
+                  <strong className="text-amber-700 dark:text-amber-400">
+                    {weakestAxis?.shortLabel}
+                  </strong>
+                </span>
+              </>
+            ) : (
+              <span className="text-slate-500 dark:text-slate-400">
+                Chưa có bài tập hoàn thành — hoàn thành bài học hoặc đề kiểm tra để cập nhật năng lực.
+              </span>
+            )}
           </div>
         </div>
 
@@ -359,13 +395,39 @@ export function StudentTodayView({
             </div>
 
             {unresolvedMistakes.length === 0 ? (
-              <div className="mt-6 flex flex-col items-center justify-center rounded-xl border border-dashed border-emerald-200 bg-emerald-50/40 px-4 py-8 text-center dark:border-emerald-900/50 dark:bg-emerald-950/20">
-                <ShieldCheck className="h-8 w-8 text-emerald-600 dark:text-emerald-400" />
-                <p className="mt-2 text-sm font-bold text-emerald-900 dark:text-emerald-200">
-                  Sạch bóng lỗi sai!
+              <div
+                className={`mt-6 flex flex-col items-center justify-center rounded-xl border border-dashed px-4 py-8 text-center ${
+                  hasAnyProgress
+                    ? 'border-emerald-200 bg-emerald-50/40 dark:border-emerald-900/50 dark:bg-emerald-950/20'
+                    : 'border-slate-200 bg-slate-50/60 dark:border-slate-700 dark:bg-slate-900/40'
+                }`}
+              >
+                <ShieldCheck
+                  className={`h-8 w-8 ${
+                    hasAnyProgress
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-400 dark:text-slate-500'
+                  }`}
+                />
+                <p
+                  className={`mt-2 text-sm font-bold ${
+                    hasAnyProgress
+                      ? 'text-emerald-900 dark:text-emerald-200'
+                      : 'text-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  {hasAnyProgress ? 'Sạch bóng lỗi sai!' : 'Chưa có lỗi sai nào'}
                 </p>
-                <p className="mt-1 text-xs text-emerald-700 dark:text-emerald-400">
-                  Bạn đã xử lý hết các lỗ hổng gần đây. Hãy thử sức tại Đấu trường lớp hoặc Bài tập mới.
+                <p
+                  className={`mt-1 text-xs ${
+                    hasAnyProgress
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {hasAnyProgress
+                    ? 'Bạn đã xử lý hết các lỗ hổng gần đây. Hãy thử sức tại Đấu trường lớp hoặc Bài tập mới.'
+                    : 'Bắt đầu làm bài tập hoặc đề kiểm tra — các câu làm sai sẽ tự động tổng hợp tại đây để bạn ôn lại.'}
                 </p>
               </div>
             ) : (

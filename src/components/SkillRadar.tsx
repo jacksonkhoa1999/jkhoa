@@ -73,18 +73,21 @@ export function SkillRadar({ axes, onSelectTopic }: SkillRadarProps) {
         })}
 
         {/* Mastery polygon */}
-        <polygon
-          points={polygonPoints}
-          className="fill-blue-600/18 stroke-blue-600 dark:fill-blue-400/20 dark:stroke-blue-400"
-          strokeWidth="2.2"
-          strokeLinejoin="round"
-        />
+        {axes.some((a) => a.score > 0) && (
+          <polygon
+            points={polygonPoints}
+            className="fill-blue-600/18 stroke-blue-600 dark:fill-blue-400/20 dark:stroke-blue-400"
+            strokeWidth="2.2"
+            strokeLinejoin="round"
+          />
+        )}
 
         {/* Vertices and labels */}
         {axes.map((axis, idx) => {
           const pt = dataPoints[idx];
           const labelPt = pointAt(idx, 1.24);
-          const isLow = axis.score < 65;
+          const isEmpty = axis.sampleSize === 0;
+          const isLow = !isEmpty && axis.score < 65;
           return (
             <g
               key={axis.topic}
@@ -94,11 +97,13 @@ export function SkillRadar({ axes, onSelectTopic }: SkillRadarProps) {
               <circle
                 cx={pt.x}
                 cy={pt.y}
-                r="4.5"
+                r={isEmpty ? '3.5' : '4.5'}
                 className={
-                  isLow
-                    ? 'fill-amber-500 stroke-white dark:stroke-slate-900'
-                    : 'fill-blue-600 stroke-white dark:fill-blue-400 dark:stroke-slate-900'
+                  isEmpty
+                    ? 'fill-slate-300 stroke-white dark:fill-slate-600 dark:stroke-slate-900'
+                    : isLow
+                      ? 'fill-amber-500 stroke-white dark:stroke-slate-900'
+                      : 'fill-blue-600 stroke-white dark:fill-blue-400 dark:stroke-slate-900'
                 }
                 strokeWidth="2"
               />
@@ -115,7 +120,11 @@ export function SkillRadar({ axes, onSelectTopic }: SkillRadarProps) {
                 y={labelPt.y + 10}
                 textAnchor="middle"
                 className={`font-mono-num text-[11px] font-bold ${
-                  isLow ? 'fill-amber-600 dark:fill-amber-400' : 'fill-blue-600 dark:fill-blue-400'
+                  isEmpty
+                    ? 'fill-slate-400 dark:fill-slate-500'
+                    : isLow
+                      ? 'fill-amber-600 dark:fill-amber-400'
+                      : 'fill-blue-600 dark:fill-blue-400'
                 }`}
               >
                 {axis.score}%

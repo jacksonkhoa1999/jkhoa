@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SEED_MISTAKES, SEED_QUESTION_BANK } from '../data/seed';
+import { SEED_QUESTION_BANK } from '../data/seed';
 import {
   advanceEggProgress,
   computeSkillRadar,
@@ -230,11 +230,58 @@ test('companion stats, egg progression, radar scores and answer formatter behave
   assert.equal(readyEgg?.progressXp, 100);
   assert.equal(readyEgg?.status, 'ready');
 
-  const radar = computeSkillRadar([], {}, SEED_MISTAKES);
-  assert.equal(radar.length, 5);
-  for (const axis of radar) {
-    assert.ok(axis.score >= 18 && axis.score <= 100);
+  const emptyRadar = computeSkillRadar([], {}, []);
+  assert.equal(emptyRadar.length, 5);
+  for (const axis of emptyRadar) {
+    assert.equal(axis.score, 0);
+    assert.equal(axis.sampleSize, 0);
   }
+
+  const populatedRadar = computeSkillRadar(
+    [
+      {
+        id: 'sub-1',
+        assignmentId: 'asg-1',
+        studentId: 'stu-me',
+        submittedAt: 1,
+        score: 2,
+        maxScore: 4,
+        answers: {},
+        details: [
+          {
+            questionNumber: 1,
+            questionId: 'q1',
+            topic: 'Grammar & Tenses',
+            level: 'nb',
+            type: 'mcq',
+            earned: 2,
+            maxPoints: 2,
+            correct: true,
+          },
+          {
+            questionNumber: 2,
+            questionId: 'q2',
+            topic: 'Grammar & Tenses',
+            level: 'th',
+            type: 'mcq',
+            earned: 0,
+            maxPoints: 2,
+            correct: false,
+          },
+        ],
+      },
+    ],
+    {
+      'w-1': updateVocabBox(updateVocabBox(updateVocabBox(undefined, 'w-1', true, 1), 'w-1', true, 2), 'w-1', true, 3),
+    },
+    [],
+  );
+  const grammarAxis = populatedRadar.find((a) => a.topic === 'Grammar & Tenses');
+  const vocabAxis = populatedRadar.find((a) => a.topic === 'Vocabulary & Collocations');
+  assert.equal(grammarAxis?.score, 50);
+  assert.equal(grammarAxis?.sampleSize, 4);
+  assert.equal(vocabAxis?.score, 75);
+  assert.equal(vocabAxis?.sampleSize, 4);
 
   assert.equal(formatCorrectAnswer(SEED_QUESTION_BANK[0]), 'A. goes');
 });

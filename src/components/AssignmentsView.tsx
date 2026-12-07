@@ -23,6 +23,7 @@ import { sfx } from '../lib/audio';
 
 interface AssignmentsViewProps {
   state: AppState;
+  activeStudentId?: string;
   onSubmitAssignment: (submission: Submission, missedQuestions: Assignment['questions']) => void;
 }
 
@@ -32,13 +33,14 @@ const MODE_LABELS: Record<Assignment['mode'], string> = {
   practice: 'Ôn luyện tự do',
 };
 
-export function AssignmentsView({ state, onSubmitAssignment }: AssignmentsViewProps) {
+export function AssignmentsView({ state, activeStudentId, onSubmitAssignment }: AssignmentsViewProps) {
   const [activeAssignment, setActiveAssignment] = useState<Assignment | null>(null);
   const [reviewSubmission, setReviewSubmission] = useState<{
     assignment: Assignment;
     submission: Submission;
   } | null>(null);
 
+  const studentId = activeStudentId || 'stu-me';
   const classAssignments = state.assignments.filter((a) => a.classId === state.studentClassId);
 
   if (activeAssignment) {
@@ -51,7 +53,7 @@ export function AssignmentsView({ state, onSubmitAssignment }: AssignmentsViewPr
           const submission: Submission = {
             id: `sub-${Date.now()}`,
             assignmentId: activeAssignment.id,
-            studentId: 'stu-me',
+            studentId,
             submittedAt: Date.now(),
             score: graded.score,
             maxScore: graded.maxScore,
@@ -158,7 +160,7 @@ export function AssignmentsView({ state, onSubmitAssignment }: AssignmentsViewPr
         {classAssignments.map((asg) => {
           const latestSub = [...state.submissions]
             .reverse()
-            .find((s) => s.assignmentId === asg.id);
+            .find((s) => s.assignmentId === asg.id && s.studentId === studentId);
           const totalPts = Math.round(
             asg.questions.reduce((sum, q) => sum + q.pointsPerQuestion, 0) * 100,
           ) / 100;

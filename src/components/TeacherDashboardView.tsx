@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   BellPlus,
+  RotateCcw,
   Search,
   Sparkles,
   Users,
@@ -15,6 +16,7 @@ interface TeacherDashboardViewProps {
   mode: 'overview' | 'students';
   onCreateRemedialExam: (topic: string) => void;
   onPublishAnnouncement: (title: string, body: string, classId: string | null) => void;
+  onResetStudentProgress?: () => void;
 }
 
 const LEVELS: CognitiveLevel[] = ['nb', 'th', 'vd', 'vdc'];
@@ -24,46 +26,60 @@ export function TeacherDashboardView({
   mode,
   onCreateRemedialExam,
   onPublishAnnouncement,
+  onResetStudentProgress,
 }: TeacherDashboardViewProps) {
   const [annTitle, setAnnTitle] = useState('');
   const [annBody, setAnnBody] = useState('');
   const [annClass, setAnnClass] = useState<string>('cls-10a1');
   const [annNotice, setAnnNotice] = useState('');
+  const [confirmResetProgress, setConfirmResetProgress] = useState(false);
 
   const [studentQuery, setStudentQuery] = useState('');
   const [classFilter, setClassFilter] = useState<string>('all');
 
-  // Build deterministic Class Weakness Heatmap (5 topics x 4 levels) incorporating live mistakes & submissions
+  // Build Class Weakness Heatmap strictly from real student submissions (no synthetic defaults)
   const heatmapData = useMemo(() => {
-    const baseRates: Record<string, Record<CognitiveLevel, number>> = {
-      'Grammar & Tenses': { nb: 88, th: 79, vd: 62, vdc: 54 },
-      'Vocabulary & Collocations': { nb: 91, th: 82, vd: 70, vdc: 61 },
-      'Communication & Everyday English': { nb: 94, th: 87, vd: 78, vdc: 72 },
-      'Sentence Transformation & Clauses': { nb: 81, th: 68, vd: 51, vdc: 44 },
-      'Reading Comprehension': { nb: 86, th: 76, vd: 64, vdc: 56 },
-    };
+    const buckets: Record<string, Record<CognitiveLevel, { earned: number; max: number; count: number }>> = {};
+    for (const topic of SKILL_TOPICS) {
+      buckets[topic] = {
+        nb: { earned: 0, max: 0, count: 0 },
+        th: { earned: 0, max: 0, count: 0 },
+        vd: { earned: 0, max: 0, count: 0 },
+        vdc: { earned: 0, max: 0, count: 0 },
+      };
+    }
 
-    // Adjust slightly by real unresolved mistakes
-    for (const m of state.mistakes) {
-      if (!m.resolved && baseRates[m.topic]) {
-        baseRates[m.topic].vd = Math.max(30, baseRates[m.topic].vd - 3);
+    for (const sub of state.submissions) {
+      for (const detail of sub.details) {
+        const topicBucket = buckets[detail.topic];
+        if (!topicBucket) continue;
+        const level = detail.level || 'nb';
+        topicBucket[level].earned += detail.earned;
+        topicBucket[level].max += detail.maxPoints;
+        topicBucket[level].count += 1;
       }
     }
 
     return SKILL_TOPICS.map((topic) => {
-      const cells = LEVELS.map((lvl) => ({
-        level: lvl,
-        pct: baseRates[topic]?.[lvl] ?? 70,
-      }));
-      const avg = Math.round(cells.reduce((s, c) => s + c.pct, 0) / cells.length);
+      const cells = LEVELS.map((lvl) => {
+        const cell = buckets[topic][lvl];
+        const pct = cell.max > 0 ? Math.round((cell.earned / cell.max) * 100) : null;
+        return { level: lvl, pct, count: cell.count };
+      });
+      const populated = cells.filter((c) => c.pct !== null);
+      const avg =
+        populated.length > 0
+          ? Math.round(populated.reduce((s, c) => s + (c.pct ?? 0), 0) / populated.length)
+          : null;
       return { topic, shortLabel: SKILL_SHORT_LABELS[topic] || topic, cells, avg };
     });
-  }, [state.mistakes]);
+  }, [state.submissions]);
 
-  const weakestRow = useMemo(
-    () => [...heatmapData].sort((a, b) => a.avg - b.avg)[0],
-    [heatmapData],
-  );
+  const weakestRow = useMemo(() => {
+    const withData = heatmapData.filter((r) => r.avg !== null);
+    if (!withData.length) return null;
+    return [...withData].sort((a, b) => (a.avg ?? 0) - (b.avg ?? 0))[0];
+  }, [heatmapData]);
 
   const filteredStudents = useMemo(() => {
     const q = foldVietnamese(studentQuery);
@@ -217,8 +233,8 @@ export function TeacherDashboardView({
           },
           {
             label: 'Lỗ hổng lớn nhất lớp',
-            value: weakestRow ? `${weakestRow.avg}%` : '--',
-            sub: weakestRow?.shortLabel || 'Đang phân tích',
+            value: weakestRow && weakestRow.avg !== null ? `${weakestRow.avg}%` : 'Chưa có',
+            sub: weakestRow ? weakestRow.shortLabel : 'Chưa có học viên nộp bài',
           },
         ].map((kpi) => (
           <div
@@ -245,17 +261,59 @@ export function TeacherDashboardView({
               Tỉ Lệ Làm Đúng Theo Chuyên Đề × 4 Mức Độ Nhận Thức
             </h1>
           </div>
-          {weakestRow && (
-            <button
-              type="button"
-              onClick={() => onCreateRemedialExam(weakestRow.topic)}
-              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-blue-700"
-            >
-              <Wand2 className="h-4 w-4" />
-              Tạo đề bù lỗ hổng ({weakestRow.shortLabel})
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {onResetStudentProgress &&
+              (confirmResetProgress ? (
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs dark:border-rose-900/60 dark:bg-rose-950/30">
+                  <span className="font-semibold text-rose-800 dark:text-rose-200">
+                    Reset toàn bộ tiến độ bài tập/kiểm tra về 0?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onResetStudentProgress();
+                      setConfirmResetProgress(false);
+                    }}
+                    className="rounded-lg bg-rose-600 px-2.5 py-1 font-bold text-white hover:bg-rose-700"
+                  >
+                    Xác nhận
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetProgress(false)}
+                    className="rounded-lg border border-slate-300 px-2.5 py-1 font-semibold text-slate-600 dark:border-slate-600 dark:text-slate-300"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetProgress(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-bold text-slate-700 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-rose-800 dark:hover:text-rose-300"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset tiến độ học viên
+                </button>
+              ))}
+            {weakestRow && (
+              <button
+                type="button"
+                onClick={() => onCreateRemedialExam(weakestRow.topic)}
+                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-blue-700"
+              >
+                <Wand2 className="h-4 w-4" />
+                Tạo đề bù lỗ hổng ({weakestRow.shortLabel})
+              </button>
+            )}
+          </div>
         </div>
+
+        {state.submissions.length === 0 && (
+          <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400">
+            Chưa có học viên hoàn thành bài tập hoặc bài kiểm tra nào. Bản đồ nhiệt sẽ tự động cập nhật ngay khi có bài nộp đầu tiên.
+          </div>
+        )}
 
         <div className="mt-5 overflow-x-auto">
           <table className="w-full text-left text-sm">
@@ -279,17 +337,19 @@ export function TeacherDashboardView({
                   </td>
                   {row.cells.map((cell) => {
                     const tone =
-                      cell.pct >= 80
-                        ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
-                        : cell.pct >= 65
-                          ? 'bg-blue-50 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300'
-                          : cell.pct >= 55
-                            ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
-                            : 'bg-rose-50 text-rose-800 dark:bg-rose-950/50 dark:text-rose-300';
+                      cell.pct === null
+                        ? 'bg-slate-50 text-slate-400 dark:bg-slate-800/60 dark:text-slate-500'
+                        : cell.pct >= 80
+                          ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                          : cell.pct >= 65
+                            ? 'bg-blue-50 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300'
+                            : cell.pct >= 55
+                              ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                              : 'bg-rose-50 text-rose-800 dark:bg-rose-950/50 dark:text-rose-300';
                     return (
                       <td key={cell.level} className="px-2 py-2.5 text-center">
                         <div className={`font-mono-num rounded-lg py-2 text-xs font-extrabold ${tone}`}>
-                          {cell.pct}%
+                          {cell.pct === null ? '—' : `${cell.pct}%`}
                         </div>
                       </td>
                     );

@@ -548,19 +548,19 @@ export function computeSkillRadar(
   vocabProgress: Record<string, VocabProgress>,
   mistakes: MistakeRecord[],
 ): { topic: string; shortLabel: string; score: number; sampleSize: number }[] {
-  const baseline: Record<string, { earned: number; max: number }> = {
-    'Grammar & Tenses': { earned: 3.4, max: 5 },
-    'Vocabulary & Collocations': { earned: 3.8, max: 5 },
-    'Communication & Everyday English': { earned: 4.1, max: 5 },
-    'Sentence Transformation & Clauses': { earned: 2.9, max: 5 },
-    'Reading Comprehension': { earned: 3.6, max: 5 },
+  const buckets: Record<string, { earned: number; max: number }> = {
+    'Grammar & Tenses': { earned: 0, max: 0 },
+    'Vocabulary & Collocations': { earned: 0, max: 0 },
+    'Communication & Everyday English': { earned: 0, max: 0 },
+    'Sentence Transformation & Clauses': { earned: 0, max: 0 },
+    'Reading Comprehension': { earned: 0, max: 0 },
   };
 
   for (const sub of submissions) {
     for (const d of sub.details) {
-      if (!baseline[d.topic]) continue;
-      baseline[d.topic].earned += d.earned * 2;
-      baseline[d.topic].max += d.maxPoints * 2;
+      if (!buckets[d.topic]) continue;
+      buckets[d.topic].earned += d.earned;
+      buckets[d.topic].max += d.maxPoints;
     }
   }
 
@@ -569,8 +569,8 @@ export function computeSkillRadar(
   if (vItems.length > 0) {
     const masteredRatio =
       vItems.reduce((acc, v) => acc + Math.min(4, v.box) / 4, 0) / vItems.length;
-    baseline['Vocabulary & Collocations'].earned += masteredRatio * 4;
-    baseline['Vocabulary & Collocations'].max += 4;
+    buckets['Vocabulary & Collocations'].earned += masteredRatio * 4;
+    buckets['Vocabulary & Collocations'].max += 4;
   }
 
   // Penalty for unresolved mistakes in Mistake Clinic
@@ -582,15 +582,24 @@ export function computeSkillRadar(
   }
 
   return SKILL_TOPICS.map((topic) => {
-    const bucket = baseline[topic];
-    const rawPct = bucket.max > 0 ? (bucket.earned / bucket.max) * 100 : 60;
-    const penalty = (unresolvedByTopic[topic] || 0) * 4;
-    const clamped = Math.max(18, Math.min(100, Math.round(rawPct - penalty)));
+    const bucket = buckets[topic];
+    const unresolved = unresolvedByTopic[topic] || 0;
+    if (bucket.max === 0 && unresolved === 0) {
+      return {
+        topic,
+        shortLabel: SKILL_SHORT_LABELS[topic] || topic,
+        score: 0,
+        sampleSize: 0,
+      };
+    }
+    const rawPct = bucket.max > 0 ? (bucket.earned / bucket.max) * 100 : 0;
+    const penalty = unresolved * 4;
+    const clamped = Math.max(0, Math.min(100, Math.round(rawPct - penalty)));
     return {
       topic,
       shortLabel: SKILL_SHORT_LABELS[topic] || topic,
       score: clamped,
-      sampleSize: Math.round(bucket.max),
+      sampleSize: Math.round(bucket.max) + unresolved,
     };
   });
 }

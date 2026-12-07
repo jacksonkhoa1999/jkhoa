@@ -48,8 +48,10 @@ import {
   advanceEggProgress,
   foldVietnamese,
   formatCorrectAnswer,
+  getCompanionStats,
   updateVocabBox,
 } from './lib/engine';
+import { resetStudentProgressState } from './lib/progressReset';
 import { isSoundEnabled, setSoundEnabled, sfx } from './lib/audio';
 import { auth, signInTeacherWithGoogle } from './firebase';
 import {
@@ -83,6 +85,7 @@ import { TeacherClassesView } from './components/TeacherClassesView';
 
 const STORAGE_KEY = 'so-tay-anh-ngu-v1';
 const THEME_KEY = 'so-tay-anh-ngu-theme';
+const PROGRESS_RESET_VERSION_KEY = 'so-tay-anh-ngu-progress-reset-20261206';
 
 const STUDENT_NAV: { id: StudentTab; label: string; shortLabel: string; icon: typeof Home }[] = [
   { id: 'today', label: 'Học hôm nay', shortLabel: 'Hôm nay', icon: Home },
@@ -107,10 +110,23 @@ const TEACHER_NAV: { id: TeacherTab; label: string; shortLabel: string; icon: ty
 function loadSavedState(): AppState {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createInitialState();
+    if (!raw) {
+      window.localStorage.setItem(PROGRESS_RESET_VERSION_KEY, 'done');
+      return createInitialState();
+    }
     const parsed = JSON.parse(raw) as Partial<AppState>;
     const seed = createInitialState();
-    return { ...seed, ...parsed };
+    const merged: AppState = { ...seed, ...parsed };
+
+    // One-time automatic student progress reset (preserves teacher accounts, student accounts/passwords, classes, bank, vocab, assignments)
+    if (window.localStorage.getItem(PROGRESS_RESET_VERSION_KEY) !== 'done') {
+      const cleaned = resetStudentProgressState(merged);
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+      window.localStorage.setItem(PROGRESS_RESET_VERSION_KEY, 'done');
+      return cleaned;
+    }
+
+    return merged;
   } catch {
     return createInitialState();
   }
@@ -224,11 +240,26 @@ export default function App() {
   ): AppState => {
     const nextXpToday = prev.xpToday + xpDelta;
     const nextTotalXp = prev.totalXp + xpDelta;
+    const nextStreak = xpDelta > 0 && prev.streakDays === 0 ? 1 : prev.streakDays;
     const nextWeek = [...prev.weekActivity];
     if (xpDelta > 0) nextWeek[6] = true;
 
     const nextCompanions = prev.companions.map((c) =>
       c.isPartner ? { ...c, xp: c.xp + xpDelta } : c,
+    );
+    const partner = nextCompanions.find((c) => c.isPartner) || nextCompanions[0];
+    const partnerStage = partner ? getCompanionStats(partner.xp).stage : 1;
+
+    const activeStudentId = session?.role === 'student' ? session.userId : 'stu-me';
+    const nextStudents = prev.students.map((s) =>
+      s.id === activeStudentId
+        ? {
+            ...s,
+            weeklyXp: s.weeklyXp + xpDelta,
+            streak: nextStreak,
+            companionStage: partnerStage,
+          }
+        : s,
     );
 
     const nextQuests = prev.quests.map((q) => {
@@ -245,9 +276,11 @@ export default function App() {
       ...prev,
       xpToday: nextXpToday,
       totalXp: nextTotalXp,
+      streakDays: nextStreak,
       coins: prev.coins + coinsDelta,
       weekActivity: nextWeek,
       companions: nextCompanions,
+      students: nextStudents,
       activeEgg: advanceEggProgress(prev.activeEgg, xpDelta),
       quests: nextQuests,
     };
@@ -395,11 +428,26 @@ export default function App() {
     setSoundEnabled(!nextMuted);
   };
 
-  const handleResetDemo = () => {
-    const fresh = createInitialState();
-    setState((prev) => ({ ...fresh, teacherAccount: prev.teacherAccount }));
-    setStudentTab('today');
-    setTeacherTab('overview');
+  const handleResetStudentProgress = () => {
+    setState((prev) => {
+      const next = resetStudentProgressState(prev);
+      runCloudTask(async () => {
+        if (!cloudUser || !cloudBundleId) return;
+        for (const cls of next.classes) {
+          await syncClassToCloud(cloudUser.uid, cls);
+        }
+        for (const stu of next.students) {
+          await syncStudentToCloud(cloudUser.uid, cloudBundleId, stu, next.classes);
+        }
+        await publishClassroomBundle(
+          cloudUser.uid,
+          cloudBundleId,
+          cloudUser.displayName || session?.name || 'Giáo viên',
+          next,
+        );
+      });
+      return next;
+    });
     setResetConfirm(false);
     sfx.pop();
   };
@@ -574,10 +622,46 @@ export default function App() {
         }
       }
 
+      const nextSubmissions = [...prev.submissions, submission];
+      const studentSubs = nextSubmissions.filter((s) => s.studentId === submission.studentId);
+      const studentAvg10 =
+        studentSubs.length > 0
+          ? Number(
+              (
+                studentSubs.reduce(
+                  (sum, s) => sum + (s.score / Math.max(0.01, s.maxScore)) * 10,
+                  0,
+                ) / studentSubs.length
+              ).toFixed(1),
+            )
+          : 0;
+
+      const nextStudents = prev.students.map((s) =>
+        s.id === submission.studentId ? { ...s, avgScore: studentAvg10 } : s,
+      );
+
+      const nextClasses = prev.classes.map((cls) => {
+        const classStudentsWithScore = nextStudents.filter(
+          (s) => s.classId === cls.id && s.avgScore > 0,
+        );
+        const classAvg =
+          classStudentsWithScore.length > 0
+            ? Number(
+                (
+                  classStudentsWithScore.reduce((sum, s) => sum + s.avgScore, 0) /
+                  classStudentsWithScore.length
+                ).toFixed(1),
+              )
+            : 0;
+        return { ...cls, avgScore: classAvg };
+      });
+
       const updated: AppState = {
         ...prev,
-        submissions: [...prev.submissions, submission],
+        submissions: nextSubmissions,
         mistakes: nextMistakes,
+        students: nextStudents,
+        classes: nextClasses,
       };
       const earnedXp = Math.max(15, Math.round(submission.score * 4));
       return applyReward(updated, earnedXp, 12);
@@ -1194,17 +1278,17 @@ export default function App() {
             </nav>
           </div>
 
-          {/* Sidebar Footer: Reset Demo */}
+          {/* Sidebar Footer: Reset Student Progress */}
           <div className="border-t border-slate-100 pt-4 dark:border-slate-800">
             {resetConfirm ? (
               <div className="space-y-2 rounded-xl bg-slate-50 p-3 dark:bg-slate-900">
                 <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Khôi phục dữ liệu mẫu ban đầu?
+                  Đặt lại toàn bộ bài tập, bài kiểm tra, XP và tiến độ học viên về 0? (Giữ nguyên tài khoản, mật khẩu, lớp và đề thi)
                 </p>
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={handleResetDemo}
+                    onClick={handleResetStudentProgress}
                     className="flex-1 rounded-lg bg-rose-600 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
                   >
                     Đồng ý
@@ -1225,7 +1309,7 @@ export default function App() {
                 className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Khôi phục dữ liệu mẫu
+                Reset tiến độ học viên
               </button>
             )}
           </div>
@@ -1339,7 +1423,11 @@ export default function App() {
                   <StoriesView state={state} onCompleteStoryQuiz={handleCompleteStoryQuiz} />
                 )}
                 {studentTab === 'assignments' && (
-                  <AssignmentsView state={state} onSubmitAssignment={handleSubmitAssignment} />
+                  <AssignmentsView
+                    state={state}
+                    activeStudentId={session.userId}
+                    onSubmitAssignment={handleSubmitAssignment}
+                  />
                 )}
                 {studentTab === 'arena' && (
                   <ClassArenaView state={state} onFinishArena={handleFinishArena} />
@@ -1365,6 +1453,7 @@ export default function App() {
                       setTeacherTab('matrix');
                     }}
                     onPublishAnnouncement={handlePublishAnnouncement}
+                    onResetStudentProgress={handleResetStudentProgress}
                   />
                 )}
                 {teacherTab === 'classes' && (
