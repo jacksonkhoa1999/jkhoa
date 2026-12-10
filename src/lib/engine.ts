@@ -2,13 +2,16 @@ import type {
   CognitiveLevel,
   ExamMatrixRow,
   GeneratedExamQuestion,
+  GradeLevel,
   IncubatorEgg,
   MistakeRecord,
   QuestionBankItem,
+  QuestionCategoryTag,
   QuestionGradeDetail,
   StudentAnswerMap,
   Submission,
   VocabProgress,
+  VocabSet,
 } from '../types';
 
 export const LEVEL_LABELS: Record<CognitiveLevel, string> = {
@@ -17,6 +20,17 @@ export const LEVEL_LABELS: Record<CognitiveLevel, string> = {
   vd: 'Vận dụng',
   vdc: 'Vận dụng cao',
 };
+
+export const GRADE_LEVELS: readonly GradeLevel[] = ['Khối 10', 'Khối 11', 'Khối 12'] as const;
+
+export const MATRIX_ANY_SELECTED_TOPIC = '__selected__';
+
+export const QUESTION_CATEGORY_TAGS: readonly QuestionCategoryTag[] = [
+  'Từ vựng',
+  'Ngữ pháp',
+  'Sắp xếp trật tự câu',
+  'Đoạn văn',
+] as const;
 
 export const SKILL_TOPICS = [
   'Grammar & Tenses',
@@ -147,25 +161,494 @@ function topicMatches(bankTopic: string, rowTopic: string): boolean {
   return bt === rt;
 }
 
-/** Collect all unique topics across default skills, teacher custom topics, and question bank items */
+/** Infer Grade Level (Khối 10 / Khối 11 / Khối 12) deterministically for legacy/seeded questions */
+export function inferQuestionGradeLevel(
+  q: Pick<QuestionBankItem, 'gradeLevel' | 'topic' | 'code'>,
+): GradeLevel {
+  if (q.gradeLevel && (GRADE_LEVELS as readonly string[]).includes(q.gradeLevel)) {
+    return q.gradeLevel;
+  }
+  const combined = foldVietnamese(`${q.topic || ''} ${q.code || ''}`);
+  if (/(?:^|\b)(?:khoi|lop|grade|k|l)\s*12(?:\b|$)/.test(combined)) {
+    return 'Khối 12';
+  }
+  if (/(?:^|\b)(?:khoi|lop|grade|k|l)\s*11(?:\b|$)/.test(combined)) {
+    return 'Khối 11';
+  }
+  return 'Khối 10';
+}
+
+/** Split a question into separate reading passage and question prompt (supports both explicit passage field and legacy inline quoted passages) */
+export function splitPassageAndQuestion(
+  q: Pick<QuestionBankItem, 'passage' | 'prompt'>,
+): { passage?: string; questionPrompt: string } {
+  const explicitPassage = String(q.passage || '').trim();
+  const rawPrompt = String(q.prompt || '').trim();
+  if (explicitPassage) {
+    return {
+      passage: explicitPassage,
+      questionPrompt: rawPrompt || 'Đọc đoạn văn trên và trả lời câu hỏi bên dưới:',
+    };
+  }
+  const legacyMatch = rawPrompt.match(
+    /^(?:Read(?:\s+the\s+(?:short\s+)?(?:passage|notice|text|excerpt|paragraph))?|Passage|Đoạn văn|Doan van|Bài đọc|Bai doc)\s*:\s*["“]([^"”]+)["”]\s*(.*)$/is,
+  );
+  if (legacyMatch) {
+    const extractedPassage = legacyMatch[1].trim();
+    const remainder = (legacyMatch[2] || '').trim();
+    if (extractedPassage) {
+      return {
+        passage: extractedPassage,
+        questionPrompt: remainder || 'Đọc đoạn văn trên và trả lời câu hỏi bên dưới:',
+      };
+    }
+  }
+  return {
+    passage: undefined,
+    questionPrompt: rawPrompt,
+  };
+}
+
+/** Infer Loại câu hỏi deterministically when a legacy/seeded question has no explicit categoryTag */
+export function inferQuestionCategoryTag(
+  q: Pick<QuestionBankItem, 'categoryTag' | 'topic' | 'type' | 'prompt' | 'passage'>,
+): QuestionCategoryTag {
+  if (q.categoryTag && (QUESTION_CATEGORY_TAGS as readonly string[]).includes(q.categoryTag)) {
+    return q.categoryTag;
+  }
+  if (q.passage && q.passage.trim().length > 0) {
+    return 'Đoạn văn';
+  }
+  const foldedTopic = foldVietnamese(q.topic);
+  const foldedPrompt = foldVietnamese(q.prompt);
+  if (
+    foldedTopic.includes('vocabulary') ||
+    foldedTopic.includes('tu vung') ||
+    foldedTopic.includes('collocation')
+  ) {
+    return 'Từ vựng';
+  }
+  if (
+    foldedTopic.includes('reading') ||
+    foldedTopic.includes('doc hieu') ||
+    foldedTopic.includes('doan van') ||
+    foldedPrompt.includes('read the passage') ||
+    foldedPrompt.includes('passage')
+  ) {
+    return 'Đoạn văn';
+  }
+  if (
+    foldedTopic.includes('transformation') ||
+    foldedTopic.includes('arrangement') ||
+    foldedTopic.includes('sap xep') ||
+    foldedTopic.includes('communication') ||
+    foldedPrompt.includes('rearrange') ||
+    foldedPrompt.includes('order') ||
+    foldedPrompt.includes('closest in meaning')
+  ) {
+    return 'Sắp xếp trật tự câu';
+  }
+  return 'Ngữ pháp';
+}
+
+/** Filter question bank by gradeLevel, topic or multi-topic list, categoryTag, level, type, and search query */
+export function filterQuestionBank(
+  bank: QuestionBankItem[],
+  filters: {
+    gradeLevel?: string;
+    topic?: string;
+    topics?: string[];
+    categoryTag?: string;
+    level?: string;
+    type?: string;
+    query?: string;
+  },
+): QuestionBankItem[] {
+  const gradeFilter =
+    filters.gradeLevel && filters.gradeLevel !== 'all' ? filters.gradeLevel : null;
+  const topicFilter = filters.topic && filters.topic !== 'all' ? filters.topic : null;
+  const hasMultiTopics = Array.isArray(filters.topics);
+  const foldedTopicSet = hasMultiTopics
+    ? new Set(filters.topics!.map((t) => foldVietnamese(t)).filter(Boolean))
+    : null;
+  const catFilter =
+    filters.categoryTag && filters.categoryTag !== 'all' ? filters.categoryTag : null;
+  const levelFilter = filters.level && filters.level !== 'all' ? filters.level : null;
+  const typeFilter = filters.type && filters.type !== 'all' ? filters.type : null;
+  const q = foldVietnamese(filters.query || '');
+
+  if (hasMultiTopics && foldedTopicSet && foldedTopicSet.size === 0) {
+    return [];
+  }
+
+  return bank.filter((item) => {
+    const resolvedGrade = inferQuestionGradeLevel(item);
+    if (gradeFilter && foldVietnamese(resolvedGrade) !== foldVietnamese(gradeFilter)) {
+      return false;
+    }
+    if (foldedTopicSet && !foldedTopicSet.has(foldVietnamese(item.topic))) {
+      return false;
+    }
+    if (topicFilter && foldVietnamese(item.topic) !== foldVietnamese(topicFilter)) {
+      return false;
+    }
+    const resolvedCategory = inferQuestionCategoryTag(item);
+    if (catFilter && foldVietnamese(resolvedCategory) !== foldVietnamese(catFilter)) {
+      return false;
+    }
+    if (levelFilter && item.level !== levelFilter) {
+      return false;
+    }
+    if (typeFilter && item.type !== typeFilter) {
+      return false;
+    }
+    if (!q) return true;
+    return (
+      foldVietnamese(item.passage || '').includes(q) ||
+      foldVietnamese(item.prompt).includes(q) ||
+      foldVietnamese(item.topic).includes(q) ||
+      foldVietnamese(resolvedCategory).includes(q) ||
+      foldVietnamese(resolvedGrade).includes(q) ||
+      foldVietnamese(item.explanation || '').includes(q)
+    );
+  });
+}
+
+/** Delete a vocab set by ID and re-number sortOrder sequentially (1..N) */
+export function removeVocabSetById(sets: VocabSet[], setId: string): VocabSet[] {
+  return sets
+    .filter((s) => s.id !== setId)
+    .map((s, idx) => ({
+      ...s,
+      sortOrder: idx + 1,
+    }));
+}
+
+/** Collect all unique topics across default skills, teacher custom topics, vocab set titles (cửa), and question bank items, excluding explicitly deleted topics */
 export function getAvailableTopics(
   bank: QuestionBankItem[],
   customTopics: string[] = [],
+  vocabSets: Pick<VocabSet, 'title' | 'topic'>[] = [],
+  hiddenTopics: string[] = [],
 ): string[] {
+  const hiddenSet = new Set(hiddenTopics.map((t) => foldVietnamese(t)).filter(Boolean));
   const seen = new Set<string>();
   const out: string[] = [];
   const push = (raw: string) => {
     const clean = String(raw || '').trim();
     if (!clean) return;
     const key = foldVietnamese(clean);
-    if (seen.has(key)) return;
+    if (hiddenSet.has(key) || seen.has(key)) return;
     seen.add(key);
     out.push(clean);
   };
-  for (const t of SKILL_TOPICS) push(t);
   for (const t of customTopics) push(t);
+  for (const vs of vocabSets) push(vs.title);
+  for (const t of SKILL_TOPICS) push(t);
   for (const q of bank) push(q.topic);
   return out;
+}
+
+export interface TopicBankSlice {
+  questionBank: QuestionBankItem[];
+  questionTopics: string[];
+  hiddenQuestionTopics?: string[];
+  questionTopicGrades?: Record<string, GradeLevel[]>;
+  vocabSets?: Pick<VocabSet, 'title' | 'topic'>[];
+}
+
+/** Return the ordered list of GradeLevels associated with a topic (from its questions and explicit topic tags) */
+export function getTopicGrades(
+  topic: string,
+  bank: QuestionBankItem[],
+  topicGrades: Record<string, GradeLevel[]> = {},
+): GradeLevel[] {
+  const key = foldVietnamese(topic);
+  if (!key) return [];
+  const found = new Set<GradeLevel>();
+  for (const [rawKey, grades] of Object.entries(topicGrades)) {
+    if (foldVietnamese(rawKey) !== key) continue;
+    for (const g of grades || []) {
+      if ((GRADE_LEVELS as readonly string[]).includes(g)) {
+        found.add(g);
+      }
+    }
+  }
+  for (const q of bank) {
+    if (foldVietnamese(q.topic) === key) {
+      found.add(inferQuestionGradeLevel(q));
+    }
+  }
+  return GRADE_LEVELS.filter((g) => found.has(g));
+}
+
+/**
+ * Filter available topics strictly by Khối lớp.
+ * - When gradeFilter is 'all' or omitted, returns all available topics.
+ * - When gradeFilter is 'Khối 10' | 'Khối 11' | 'Khối 12', returns ONLY topics that have
+ *   at least one question in that grade OR are explicitly tagged with that grade in topicGrades.
+ */
+export function getTopicsForGrade(
+  bank: QuestionBankItem[],
+  customTopics: string[] = [],
+  vocabSets: Pick<VocabSet, 'title' | 'topic'>[] = [],
+  hiddenTopics: string[] = [],
+  topicGrades: Record<string, GradeLevel[]> = {},
+  gradeFilter: string = 'all',
+): string[] {
+  const allTopics = getAvailableTopics(bank, customTopics, vocabSets, hiddenTopics);
+  if (!gradeFilter || gradeFilter === 'all') {
+    return allTopics;
+  }
+  const targetGradeKey = foldVietnamese(gradeFilter);
+  const matchingKeys = new Set<string>();
+  for (const q of bank) {
+    if (foldVietnamese(inferQuestionGradeLevel(q)) === targetGradeKey) {
+      const k = foldVietnamese(q.topic);
+      if (k) matchingKeys.add(k);
+    }
+  }
+  for (const [rawKey, grades] of Object.entries(topicGrades || {})) {
+    if ((grades || []).some((g) => foldVietnamese(g) === targetGradeKey)) {
+      const k = foldVietnamese(rawKey);
+      if (k) matchingKeys.add(k);
+    }
+  }
+  return allTopics.filter((t) => matchingKeys.has(foldVietnamese(t)));
+}
+
+function cloneTopicGrades(
+  topicGrades?: Record<string, GradeLevel[]>,
+): Record<string, GradeLevel[]> {
+  const out: Record<string, GradeLevel[]> = {};
+  for (const [k, list] of Object.entries(topicGrades || {})) {
+    const key = foldVietnamese(k);
+    if (!key) continue;
+    const valid = GRADE_LEVELS.filter((g) => (list || []).includes(g));
+    if (valid.length > 0) out[key] = valid;
+  }
+  return out;
+}
+
+/** Delete one or more topics from the Question Bank (optionally scoped to a single gradeLevel) along with matching questions */
+export function deleteQuestionTopics(
+  slice: TopicBankSlice,
+  topicsToDelete: string[],
+  gradeLevel?: string,
+): {
+  questionBank: QuestionBankItem[];
+  questionTopics: string[];
+  hiddenQuestionTopics: string[];
+  questionTopicGrades: Record<string, GradeLevel[]>;
+  removedTopicsCount: number;
+  removedQuestionsCount: number;
+} {
+  const targetKeys = new Set(topicsToDelete.map((t) => foldVietnamese(t)).filter(Boolean));
+  const nextGrades = cloneTopicGrades(slice.questionTopicGrades);
+  if (targetKeys.size === 0) {
+    return {
+      questionBank: slice.questionBank,
+      questionTopics: slice.questionTopics,
+      hiddenQuestionTopics: slice.hiddenQuestionTopics ? [...slice.hiddenQuestionTopics] : [],
+      questionTopicGrades: nextGrades,
+      removedTopicsCount: 0,
+      removedQuestionsCount: 0,
+    };
+  }
+
+  const scopedGradeKey =
+    gradeLevel && gradeLevel !== 'all' ? foldVietnamese(gradeLevel) : null;
+
+  const currentScopeTopics = getTopicsForGrade(
+    slice.questionBank,
+    slice.questionTopics,
+    slice.vocabSets || [],
+    slice.hiddenQuestionTopics || [],
+    slice.questionTopicGrades || {},
+    gradeLevel || 'all',
+  );
+  const removedTopicsCount = currentScopeTopics.filter((t) =>
+    targetKeys.has(foldVietnamese(t)),
+  ).length;
+
+  const nextBank = slice.questionBank.filter((q) => {
+    if (!targetKeys.has(foldVietnamese(q.topic))) return true;
+    if (scopedGradeKey && foldVietnamese(inferQuestionGradeLevel(q)) !== scopedGradeKey) {
+      return true;
+    }
+    return false;
+  });
+  const removedQuestionsCount = slice.questionBank.length - nextBank.length;
+
+  const fullyRemovedKeys = new Set<string>();
+  for (const key of targetKeys) {
+    if (scopedGradeKey) {
+      // Remove only the targeted grade tag from this topic
+      const remainingExplicit = (nextGrades[key] || []).filter(
+        (g) => foldVietnamese(g) !== scopedGradeKey,
+      );
+      if (remainingExplicit.length > 0) {
+        nextGrades[key] = remainingExplicit;
+      } else {
+        delete nextGrades[key];
+      }
+      const stillHasOtherGradeQuestions = nextBank.some(
+        (q) => foldVietnamese(q.topic) === key,
+      );
+      if (!stillHasOtherGradeQuestions && !nextGrades[key]) {
+        fullyRemovedKeys.add(key);
+      }
+    } else {
+      delete nextGrades[key];
+      fullyRemovedKeys.add(key);
+    }
+  }
+
+  const nextTopics = slice.questionTopics.filter(
+    (t) => !fullyRemovedKeys.has(foldVietnamese(t)),
+  );
+
+  const nextHiddenSet = new Set(
+    (slice.hiddenQuestionTopics || []).map((t) => foldVietnamese(t)).filter(Boolean),
+  );
+  for (const key of fullyRemovedKeys) {
+    nextHiddenSet.add(key);
+  }
+
+  return {
+    questionBank: nextBank,
+    questionTopics: nextTopics,
+    hiddenQuestionTopics: Array.from(nextHiddenSet),
+    questionTopicGrades: nextGrades,
+    removedTopicsCount,
+    removedQuestionsCount,
+  };
+}
+
+/** Delete all currently existing topics (either across all grades or scoped to a single gradeLevel) */
+export function deleteAllQuestionTopics(
+  slice: TopicBankSlice,
+  gradeLevel?: string,
+): {
+  questionBank: QuestionBankItem[];
+  questionTopics: string[];
+  hiddenQuestionTopics: string[];
+  questionTopicGrades: Record<string, GradeLevel[]>;
+  removedTopicsCount: number;
+  removedQuestionsCount: number;
+} {
+  if (gradeLevel && gradeLevel !== 'all') {
+    const topicsInGrade = getTopicsForGrade(
+      slice.questionBank,
+      slice.questionTopics,
+      slice.vocabSets || [],
+      slice.hiddenQuestionTopics || [],
+      slice.questionTopicGrades || {},
+      gradeLevel,
+    );
+    return deleteQuestionTopics(slice, topicsInGrade, gradeLevel);
+  }
+
+  const currentAvailable = getAvailableTopics(
+    slice.questionBank,
+    slice.questionTopics,
+    slice.vocabSets || [],
+    slice.hiddenQuestionTopics || [],
+  );
+
+  const nextHiddenSet = new Set(
+    (slice.hiddenQuestionTopics || []).map((t) => foldVietnamese(t)).filter(Boolean),
+  );
+  for (const t of currentAvailable) nextHiddenSet.add(foldVietnamese(t));
+  for (const t of SKILL_TOPICS) nextHiddenSet.add(foldVietnamese(t));
+  for (const vs of slice.vocabSets || []) {
+    const key = foldVietnamese(vs.title);
+    if (key) nextHiddenSet.add(key);
+  }
+  for (const q of slice.questionBank) {
+    const key = foldVietnamese(q.topic);
+    if (key) nextHiddenSet.add(key);
+  }
+
+  return {
+    questionBank: [],
+    questionTopics: [],
+    hiddenQuestionTopics: Array.from(nextHiddenSet),
+    questionTopicGrades: {},
+    removedTopicsCount: currentAvailable.length,
+    removedQuestionsCount: slice.questionBank.length,
+  };
+}
+
+/** Delete all questions inside a specific topic (optionally scoped by gradeLevel) while keeping the topic and its grade tag */
+export function clearQuestionsInTopic(
+  slice: TopicBankSlice,
+  topic: string,
+  gradeLevel?: string,
+): {
+  questionBank: QuestionBankItem[];
+  questionTopics: string[];
+  hiddenQuestionTopics: string[];
+  questionTopicGrades: Record<string, GradeLevel[]>;
+  removedQuestionsCount: number;
+} {
+  const cleanTopic = String(topic || '').trim();
+  const targetTopicKey = foldVietnamese(cleanTopic);
+  const nextGrades = cloneTopicGrades(slice.questionTopicGrades);
+  if (!targetTopicKey) {
+    return {
+      questionBank: slice.questionBank,
+      questionTopics: slice.questionTopics,
+      hiddenQuestionTopics: slice.hiddenQuestionTopics ? [...slice.hiddenQuestionTopics] : [],
+      questionTopicGrades: nextGrades,
+      removedQuestionsCount: 0,
+    };
+  }
+
+  const scopedGradeKey =
+    gradeLevel && gradeLevel !== 'all' ? foldVietnamese(gradeLevel) : null;
+
+  // Preserve the grades this topic belonged to before deleting its questions so it remains visible in its grade tab
+  const preservedGrades = new Set<GradeLevel>(nextGrades[targetTopicKey] || []);
+  for (const q of slice.questionBank) {
+    if (foldVietnamese(q.topic) === targetTopicKey) {
+      const g = inferQuestionGradeLevel(q);
+      if (!scopedGradeKey || foldVietnamese(g) === scopedGradeKey) {
+        preservedGrades.add(g);
+      }
+    }
+  }
+  if (gradeLevel && (GRADE_LEVELS as readonly string[]).includes(gradeLevel)) {
+    preservedGrades.add(gradeLevel as GradeLevel);
+  }
+  if (preservedGrades.size > 0) {
+    nextGrades[targetTopicKey] = GRADE_LEVELS.filter((g) => preservedGrades.has(g));
+  }
+
+  const nextBank = slice.questionBank.filter((q) => {
+    if (foldVietnamese(q.topic) !== targetTopicKey) return true;
+    if (scopedGradeKey && foldVietnamese(inferQuestionGradeLevel(q)) !== scopedGradeKey) {
+      return true;
+    }
+    return false;
+  });
+
+  const removedQuestionsCount = slice.questionBank.length - nextBank.length;
+
+  // Keep the topic explicitly in questionTopics and unhidden so it stays available with (0) questions
+  const hasTopic = slice.questionTopics.some((t) => foldVietnamese(t) === targetTopicKey);
+  const nextTopics = hasTopic ? slice.questionTopics : [...slice.questionTopics, cleanTopic];
+  const nextHidden = (slice.hiddenQuestionTopics || []).filter(
+    (t) => foldVietnamese(t) !== targetTopicKey,
+  );
+
+  return {
+    questionBank: nextBank,
+    questionTopics: nextTopics,
+    hiddenQuestionTopics: nextHidden,
+    questionTopicGrades: nextGrades,
+    removedQuestionsCount,
+  };
 }
 
 export function getTopicDisplayLabel(topic: string): string {
@@ -182,32 +665,64 @@ export interface MatrixRowCapacity {
   shortageAll: number;
 }
 
+export interface MatrixScopeOptions {
+  filterTopic?: string;
+  filterTopics?: string[];
+  gradeLevel?: string;
+}
+
+function scopeBankForMatrix(
+  bank: QuestionBankItem[],
+  scope?: MatrixScopeOptions,
+): QuestionBankItem[] {
+  let result = bank;
+  if (scope?.gradeLevel && scope.gradeLevel !== 'all') {
+    const targetGrade = foldVietnamese(scope.gradeLevel);
+    result = result.filter((b) => foldVietnamese(inferQuestionGradeLevel(b)) === targetGrade);
+  }
+  if (Array.isArray(scope?.filterTopics)) {
+    const allowed = new Set(scope.filterTopics.map((t) => foldVietnamese(t)).filter(Boolean));
+    if (allowed.size === 0) return [];
+    result = result.filter((b) => allowed.has(foldVietnamese(b.topic)));
+  } else if (scope?.filterTopic && scope.filterTopic !== 'all') {
+    result = result.filter((b) => topicMatches(b.topic, scope.filterTopic!));
+  }
+  return result;
+}
+
 export function evaluateMatrixCapacity(
   bank: QuestionBankItem[],
   matrix: ExamMatrixRow[],
   classCount = 3,
-  filterTopic?: string,
+  filterOrScope?: string | MatrixScopeOptions,
 ): {
   rows: MatrixRowCapacity[];
   totalQuestions: number;
   totalPoints: number;
   shortageOne: number;
 } {
-  const scopedBank =
-    filterTopic && filterTopic !== 'all'
-      ? bank.filter((b) => topicMatches(b.topic, filterTopic))
-      : bank;
+  const scope: MatrixScopeOptions =
+    typeof filterOrScope === 'string'
+      ? { filterTopic: filterOrScope }
+      : filterOrScope || {};
+  const scopedBank = scopeBankForMatrix(bank, scope);
+  const singleLockedTopic =
+    scope.filterTopic && scope.filterTopic !== 'all' ? scope.filterTopic : undefined;
 
   let totalQuestions = 0;
   let totalPoints = 0;
   let shortageOne = 0;
   const rows: MatrixRowCapacity[] = matrix.map((row) => {
-    const targetTopic = filterTopic && filterTopic !== 'all' ? filterTopic : row.topic;
+    const isAnySelected = !singleLockedTopic && row.topic === MATRIX_ANY_SELECTED_TOPIC;
+    const targetTopic = singleLockedTopic || row.topic;
     const exactAvailable = scopedBank.filter(
-      (b) => b.type === row.type && b.level === row.level && topicMatches(b.topic, targetTopic),
+      (b) =>
+        b.type === row.type &&
+        b.level === row.level &&
+        (isAnySelected || topicMatches(b.topic, targetTopic)),
     ).length;
     const topicAvailable = scopedBank.filter(
-      (b) => b.type === row.type && topicMatches(b.topic, targetTopic),
+      (b) => b.type === row.type && (isAnySelected || topicMatches(b.topic, targetTopic)),
     ).length;
     const neededOne = Math.max(1, Math.round(row.count));
     const neededAll = neededOne * Math.max(1, classCount);
@@ -255,9 +770,9 @@ export interface MatrixShortageDetail {
 }
 
 /**
- * Generate a randomized exam strictly from matching topic(s) in the question bank.
+ * Generate a randomized exam strictly from matching grade level & topic(s) in the question bank.
  * Automatically shuffles MCQ options A/B/C/D and re-maps the correct answer letter.
- * Never pulls questions from unrelated topics.
+ * Never pulls questions from unchecked topics or other grade levels.
  */
 export function generateExamFromMatrix(
   bank: QuestionBankItem[],
@@ -265,6 +780,8 @@ export function generateExamFromMatrix(
   rng: () => number = Math.random,
   options?: {
     filterTopic?: string;
+    filterTopics?: string[];
+    gradeLevel?: string;
     allowFallbackPlaceholders?: boolean;
   },
 ): {
@@ -274,11 +791,14 @@ export function generateExamFromMatrix(
   totalPoints: number;
   shortages: MatrixShortageDetail[];
 } {
-  const filterTopic = options?.filterTopic && options.filterTopic !== 'all' ? options.filterTopic : undefined;
+  const filterTopic =
+    options?.filterTopic && options.filterTopic !== 'all' ? options.filterTopic : undefined;
   const allowFallbackPlaceholders = options?.allowFallbackPlaceholders ?? false;
-  const scopedBank = filterTopic
-    ? bank.filter((b) => topicMatches(b.topic, filterTopic))
-    : bank;
+  const scopedBank = scopeBankForMatrix(bank, {
+    filterTopic,
+    filterTopics: options?.filterTopics,
+    gradeLevel: options?.gradeLevel,
+  });
 
   const usedIds = new Set<string>();
   const generated: GeneratedExamQuestion[] = [];
@@ -289,33 +809,34 @@ export function generateExamFromMatrix(
 
   for (const row of matrix) {
     const need = Math.max(1, Math.round(row.count));
+    const isAnySelected = !filterTopic && row.topic === MATRIX_ANY_SELECTED_TOPIC;
     const targetTopic = filterTopic ?? row.topic;
 
-    // 1. Exact match: same topic + same type + same cognitive level
+    // 1. Exact match: same topic (or any checked topic) + same type + same cognitive level
     const exactPool = shuffleArray(
       scopedBank.filter(
         (b) =>
           !usedIds.has(b.id) &&
           b.type === row.type &&
           b.level === row.level &&
-          topicMatches(b.topic, targetTopic),
+          (isAnySelected || topicMatches(b.topic, targetTopic)),
       ),
       rng,
     );
 
-    // 2. Same topic + same type (other cognitive levels if exact level runs short)
+    // 2. Same topic (or any checked topic) + same type (other cognitive levels if exact level runs short)
     const sameTopicSameTypePool = shuffleArray(
       scopedBank.filter(
         (b) =>
           !usedIds.has(b.id) &&
           b.type === row.type &&
           b.level !== row.level &&
-          topicMatches(b.topic, targetTopic),
+          (isAnySelected || topicMatches(b.topic, targetTopic)),
       ),
       rng,
     );
 
-    // STRICT TOPIC ISOLATION: Never pull questions from other topics!
+    // STRICT TOPIC & GRADE ISOLATION: Never pull questions from unchecked topics or other grades!
     const combined = [...exactPool, ...sameTopicSameTypePool];
     const picked: QuestionBankItem[] = [];
     for (const candidate of combined) {

@@ -715,10 +715,12 @@ export const SEED_QUESTION_BANK: QuestionBankItem[] = [
     id: 'seed-eng-read-nb-1',
     subject: 'Tiếng Anh',
     topic: 'Reading Comprehension',
+    categoryTag: 'Đoạn văn',
     level: 'nb',
     type: 'mcq',
-    prompt:
-      'Read the short notice: "Library Quiet Zone: Please keep phones on silent and avoid group discussions inside Room 204." What is prohibited in Room 204?',
+    passage:
+      'Library Quiet Zone: Please keep phones on silent and avoid group discussions inside Room 204.',
+    prompt: 'What is prohibited in Room 204?',
     options: {
       A: 'Talking loudly in groups',
       B: 'Reading printed textbooks',
@@ -734,10 +736,12 @@ export const SEED_QUESTION_BANK: QuestionBankItem[] = [
     id: 'seed-eng-read-th-1',
     subject: 'Tiếng Anh',
     topic: 'Reading Comprehension',
+    categoryTag: 'Đoạn văn',
     level: 'th',
     type: 'mcq',
-    prompt:
-      'Passage: "Digital flashcards use spaced repetition, showing tricky vocabulary right before learners forget it, which boosts long-term retention." Why are digital flashcards effective?',
+    passage:
+      'Digital flashcards use spaced repetition, showing tricky vocabulary right before learners forget it, which boosts long-term retention.',
+    prompt: 'Why are digital flashcards effective?',
     options: {
       A: 'They review difficult words at optimal intervals before memory fades.',
       B: 'They replace the need to read any English articles.',
@@ -753,10 +757,12 @@ export const SEED_QUESTION_BANK: QuestionBankItem[] = [
     id: 'seed-eng-read-vd-1',
     subject: 'Tiếng Anh',
     topic: 'Reading Comprehension',
+    categoryTag: 'Đoạn văn',
     level: 'vd',
     type: 'mcq',
-    prompt:
-      'Passage: "Although machine translation tools can convey general meaning quickly, nuanced idioms and cultural humor still require human judgment." What does the author imply?',
+    passage:
+      'Although machine translation tools can convey general meaning quickly, nuanced idioms and cultural humor still require human judgment.',
+    prompt: 'What does the author imply?',
     options: {
       A: 'Human translators remain essential for subtle cultural expressions.',
       B: 'Machine translation cannot translate any simple sentences.',
@@ -772,10 +778,12 @@ export const SEED_QUESTION_BANK: QuestionBankItem[] = [
     id: 'seed-eng-read-vdc-1',
     subject: 'Tiếng Anh',
     topic: 'Reading Comprehension',
+    categoryTag: 'Đoạn văn',
     level: 'vdc',
     type: 'mcq',
-    prompt:
-      'Passage: "Consistent daily exposure—even 15 minutes of active listening—outperforms cramming three hours once a week because neural pathways strengthen through frequency." Which title best fits this excerpt?',
+    passage:
+      'Consistent daily exposure—even 15 minutes of active listening—outperforms cramming three hours once a week because neural pathways strengthen through frequency.',
+    prompt: 'Which title best fits this excerpt?',
     options: {
       A: 'Why Daily Consistency Beats Weekend Cramming',
       B: 'The History of Language Laboratories',
@@ -791,10 +799,12 @@ export const SEED_QUESTION_BANK: QuestionBankItem[] = [
     id: 'seed-eng-read-tf-1',
     subject: 'Tiếng Anh',
     topic: 'Reading Comprehension',
+    categoryTag: 'Đoạn văn',
     level: 'vd',
     type: 'tf4',
-    prompt:
-      'Read: "Ecotourism encourages travelers to respect local nature and support community-owned homestays. Unlike mass tourism, it limits visitor numbers to protect fragile ecosystems." Decide True/False:',
+    passage:
+      'Ecotourism encourages travelers to respect local nature and support community-owned homestays. Unlike mass tourism, it limits visitor numbers to protect fragile ecosystems.',
+    prompt: 'Decide whether each statement (a–d) is True or False based on the passage.',
     statements: {
       a: 'Ecotourism promotes respect for the natural environment.',
       b: 'Local homestays can benefit economically from ecotourism.',
@@ -810,10 +820,12 @@ export const SEED_QUESTION_BANK: QuestionBankItem[] = [
     id: 'seed-eng-read-tf-2',
     subject: 'Tiếng Anh',
     topic: 'Reading Comprehension',
+    categoryTag: 'Đoạn văn',
     level: 'vdc',
     type: 'tf4',
-    prompt:
-      'Read: "Bilingual speakers often switch smoothly between two languages. Research suggests managing two vocabularies exercises executive control, improving focus during complex tasks." Decide True/False:',
+    passage:
+      'Bilingual speakers often switch smoothly between two languages. Research suggests managing two vocabularies exercises executive control, improving focus during complex tasks.',
+    prompt: 'Decide whether each statement (a–d) is True or False based on the passage.',
     statements: {
       a: 'Bilingual speakers use executive control when managing two vocabularies.',
       b: 'Switching between two languages weakens concentration on complex tasks.',
@@ -1565,5 +1577,7 @@ export function createInitialState(): AppState {
       'Sentence Transformation & Clauses',
       'Reading Comprehension',
     ],
+    hiddenQuestionTopics: [],
+    questionTopicGrades: {},
   };
 }

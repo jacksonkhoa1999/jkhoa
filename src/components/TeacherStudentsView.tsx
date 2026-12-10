@@ -441,10 +441,11 @@ export function TeacherStudentsView({
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
+    a.rel = 'noopener';
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
   const handleDownloadExcel = (filename: string, bytes: Uint8Array) => {
@@ -455,10 +456,11 @@ export function TeacherStudentsView({
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
+    a.rel = 'noopener';
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
   return (

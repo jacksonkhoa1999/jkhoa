@@ -29,10 +29,13 @@ import type {
   Assignment,
   AuthSession,
   ClassRoom,
+  CognitiveLevel,
   CompanionOwned,
   CompanionSpecies,
+  GradeLevel,
   MistakeRecord,
   QuestionBankItem,
+  QuestionCategoryTag,
   ShopItem,
   StudentRecord,
   StudentTab,
@@ -46,9 +49,15 @@ import { COMPANION_CATALOG, createInitialState } from './data/seed';
 import { removeStudentsByIds } from './lib/accounts';
 import {
   advanceEggProgress,
+  clearQuestionsInTopic,
+  deleteAllQuestionTopics,
+  deleteQuestionTopics,
   foldVietnamese,
   formatCorrectAnswer,
   getCompanionStats,
+  GRADE_LEVELS,
+  inferQuestionGradeLevel,
+  removeVocabSetById,
   updateVocabBox,
 } from './lib/engine';
 import { resetStudentProgressState } from './lib/progressReset';
@@ -56,6 +65,7 @@ import { isSoundEnabled, setSoundEnabled, sfx } from './lib/audio';
 import { auth, signInTeacherWithGoogle } from './firebase';
 import {
   deleteClassFromCloud,
+  deleteVocabSetFromCloud,
   ensureAndLoadTeacherWorkspace,
   publishClassroomBundle,
   syncAssignmentToCloud,
@@ -753,14 +763,56 @@ export default function App() {
 
   /* Teacher Handlers */
   const handleAddQuestion = (q: QuestionBankItem) => {
+    handleAddQuestions([q]);
+  };
+
+  const addGradeToTopicMap = (
+    prevMap: Record<string, GradeLevel[]> | undefined,
+    topicName: string,
+    grade: GradeLevel,
+  ): Record<string, GradeLevel[]> => {
+    const key = foldVietnamese(topicName);
+    if (!key) return prevMap ? { ...prevMap } : {};
+    const existing = prevMap?.[key] || [];
+    if (existing.includes(grade)) return prevMap ? { ...prevMap } : {};
+    return {
+      ...(prevMap || {}),
+      [key]: GRADE_LEVELS.filter((g) => g === grade || existing.includes(g)),
+    };
+  };
+
+  const handleAddQuestions = (items: QuestionBankItem[]) => {
+    if (!items.length) return;
     setState((prev) => {
-      const hasTopic = prev.questionTopics.some(
-        (t) => foldVietnamese(t) === foldVietnamese(q.topic),
+      const seenTopics = new Set(prev.questionTopics.map((t) => foldVietnamese(t)));
+      const nextTopics = [...prev.questionTopics];
+      const addedKeys = new Set<string>();
+      let nextTopicGrades = prev.questionTopicGrades ? { ...prev.questionTopicGrades } : {};
+      for (const item of items) {
+        const clean = item.topic.trim();
+        const key = foldVietnamese(clean);
+        if (clean) {
+          addedKeys.add(key);
+          nextTopicGrades = addGradeToTopicMap(
+            nextTopicGrades,
+            clean,
+            inferQuestionGradeLevel(item),
+          );
+          if (!seenTopics.has(key)) {
+            seenTopics.add(key);
+            nextTopics.push(clean);
+          }
+        }
+      }
+      const nextHidden = (prev.hiddenQuestionTopics || []).filter(
+        (t) => !addedKeys.has(foldVietnamese(t)),
       );
       return {
         ...prev,
-        questionBank: [q, ...prev.questionBank],
-        questionTopics: hasTopic ? prev.questionTopics : [...prev.questionTopics, q.topic],
+        questionBank: [...items, ...prev.questionBank],
+        questionTopics: nextTopics,
+        hiddenQuestionTopics: nextHidden,
+        questionTopicGrades: nextTopicGrades,
       };
     });
   };
@@ -772,34 +824,119 @@ export default function App() {
     }));
   };
 
-  const handleAddTopic = (topic: string) => {
+  const handleAddTopic = (topic: string, gradeLevel?: GradeLevel) => {
     const clean = topic.trim();
     if (!clean) return;
+    const key = foldVietnamese(clean);
     setState((prev) => {
-      if (prev.questionTopics.some((t) => foldVietnamese(t) === foldVietnamese(clean))) {
-        return prev;
-      }
+      const hasTopic = prev.questionTopics.some((t) => foldVietnamese(t) === key);
+      const nextHidden = (prev.hiddenQuestionTopics || []).filter(
+        (t) => foldVietnamese(t) !== key,
+      );
+      const nextTopicGrades = gradeLevel
+        ? addGradeToTopicMap(prev.questionTopicGrades, clean, gradeLevel)
+        : prev.questionTopicGrades;
       return {
         ...prev,
-        questionTopics: [...prev.questionTopics, clean],
+        questionTopics: hasTopic ? prev.questionTopics : [...prev.questionTopics, clean],
+        hiddenQuestionTopics: nextHidden,
+        questionTopicGrades: nextTopicGrades,
+      };
+    });
+  };
+
+  const handleDeleteTopics = (topics: string[], gradeLevel?: string) => {
+    if (!topics.length) return;
+    setState((prev) => {
+      const result = deleteQuestionTopics(prev, topics, gradeLevel);
+      return {
+        ...prev,
+        questionBank: result.questionBank,
+        questionTopics: result.questionTopics,
+        hiddenQuestionTopics: result.hiddenQuestionTopics,
+        questionTopicGrades: result.questionTopicGrades,
+      };
+    });
+  };
+
+  const handleDeleteAllTopics = (gradeLevel?: string) => {
+    setState((prev) => {
+      const result = deleteAllQuestionTopics(prev, gradeLevel);
+      return {
+        ...prev,
+        questionBank: result.questionBank,
+        questionTopics: result.questionTopics,
+        hiddenQuestionTopics: result.hiddenQuestionTopics,
+        questionTopicGrades: result.questionTopicGrades,
+      };
+    });
+  };
+
+  const handleClearTopicQuestions = (topic: string, gradeLevel?: string) => {
+    setState((prev) => {
+      const result = clearQuestionsInTopic(prev, topic, gradeLevel);
+      return {
+        ...prev,
+        questionBank: result.questionBank,
+        questionTopics: result.questionTopics,
+        hiddenQuestionTopics: result.hiddenQuestionTopics,
+        questionTopicGrades: result.questionTopicGrades,
       };
     });
   };
 
   const handleAssignTopicToQuestions = (questionIds: string[], topic: string) => {
+    handleUpdateQuestionTags(questionIds, { topic });
+  };
+
+  const handleUpdateQuestionTags = (
+    questionIds: string[],
+    patch: {
+      gradeLevel?: GradeLevel;
+      topic?: string;
+      categoryTag?: QuestionCategoryTag;
+      level?: CognitiveLevel;
+    },
+  ) => {
     const idSet = new Set(questionIds);
-    const cleanTopic = topic.trim();
-    if (!cleanTopic || idSet.size === 0) return;
+    if (idSet.size === 0) return;
+    const cleanTopic = patch.topic?.trim();
     setState((prev) => {
-      const hasTopic = prev.questionTopics.some(
-        (t) => foldVietnamese(t) === foldVietnamese(cleanTopic),
-      );
+      const nextTopics =
+        cleanTopic &&
+        !prev.questionTopics.some((t) => foldVietnamese(t) === foldVietnamese(cleanTopic))
+          ? [...prev.questionTopics, cleanTopic]
+          : prev.questionTopics;
+      const nextHidden = cleanTopic
+        ? (prev.hiddenQuestionTopics || []).filter(
+            (t) => foldVietnamese(t) !== foldVietnamese(cleanTopic),
+          )
+        : prev.hiddenQuestionTopics;
+      let nextTopicGrades = prev.questionTopicGrades ? { ...prev.questionTopicGrades } : {};
+      const nextBank = prev.questionBank.map((q) => {
+        if (!idSet.has(q.id)) return q;
+        const updated: QuestionBankItem = {
+          ...q,
+          ...(patch.gradeLevel ? { gradeLevel: patch.gradeLevel } : {}),
+          ...(cleanTopic ? { topic: cleanTopic } : {}),
+          ...(patch.categoryTag ? { categoryTag: patch.categoryTag } : {}),
+          ...(patch.level ? { level: patch.level } : {}),
+        };
+        if (patch.gradeLevel || cleanTopic) {
+          nextTopicGrades = addGradeToTopicMap(
+            nextTopicGrades,
+            updated.topic,
+            inferQuestionGradeLevel(updated),
+          );
+        }
+        return updated;
+      });
       return {
         ...prev,
-        questionTopics: hasTopic ? prev.questionTopics : [...prev.questionTopics, cleanTopic],
-        questionBank: prev.questionBank.map((q) =>
-          idSet.has(q.id) ? { ...q, topic: cleanTopic } : q,
-        ),
+        questionTopics: nextTopics,
+        hiddenQuestionTopics: nextHidden,
+        questionTopicGrades: nextTopicGrades,
+        questionBank: nextBank,
       };
     });
   };
@@ -824,62 +961,16 @@ export default function App() {
     });
   };
 
-  const handleAddVocabWord = (setId: string, word: VocabWord) => {
+  const handleDeleteVocabSet = (setId: string) => {
     setState((prev) => {
-      const nextSets = prev.vocabSets.map((s) =>
-        s.id === setId ? { ...s, words: [...s.words, word] } : s,
-      );
-      const next: AppState = { ...prev, vocabSets: nextSets };
-      const updatedSet = nextSets.find((s) => s.id === setId);
-      if (updatedSet) {
-        runCloudTask(async () => {
-          if (!cloudUser || !cloudBundleId) return;
-          await syncVocabSetToCloud(cloudUser.uid, updatedSet);
-          await publishClassroomBundle(
-            cloudUser.uid,
-            cloudBundleId,
-            cloudUser.displayName || session?.name || 'Giáo viên',
-            next,
-          );
-        });
-      }
-      return next;
-    });
-  };
-
-  const handleImportVocabWords = (setId: string, words: VocabWord[]) => {
-    if (!words.length) return;
-    setState((prev) => {
-      const nextSets = prev.vocabSets.map((s) =>
-        s.id === setId ? { ...s, words: [...s.words, ...words] } : s,
-      );
-      const next: AppState = { ...prev, vocabSets: nextSets };
-      const updatedSet = nextSets.find((s) => s.id === setId);
-      if (updatedSet) {
-        runCloudTask(async () => {
-          if (!cloudUser || !cloudBundleId) return;
-          await syncVocabSetToCloud(cloudUser.uid, updatedSet);
-          await publishClassroomBundle(
-            cloudUser.uid,
-            cloudBundleId,
-            cloudUser.displayName || session?.name || 'Giáo viên',
-            next,
-          );
-        });
-      }
-      return next;
-    });
-  };
-
-  const handleCreateVocabSet = (newSet: VocabSet) => {
-    setState((prev) => {
+      const nextSets = removeVocabSetById(prev.vocabSets, setId);
       const next: AppState = {
         ...prev,
-        vocabSets: [...prev.vocabSets, newSet],
+        vocabSets: nextSets,
       };
       runCloudTask(async () => {
         if (!cloudUser || !cloudBundleId) return;
-        await syncVocabSetToCloud(cloudUser.uid, newSet);
+        await deleteVocabSetFromCloud(cloudUser.uid, setId);
         await publishClassroomBundle(
           cloudUser.uid,
           cloudBundleId,
@@ -910,6 +1001,36 @@ export default function App() {
           );
         });
       }
+      return next;
+    });
+  };
+
+  const handleUpdateVocabSets = (
+    nextSets: VocabSet[],
+    meta?: { syncedSetIds?: string[]; deletedSetIds?: string[] },
+  ) => {
+    setState((prev) => {
+      const next: AppState = { ...prev, vocabSets: nextSets };
+      runCloudTask(async () => {
+        if (!cloudUser || !cloudBundleId) return;
+        const deletedIds = meta?.deletedSetIds || [];
+        for (const id of deletedIds) {
+          await deleteVocabSetFromCloud(cloudUser.uid, id);
+        }
+        const syncedIds = meta?.syncedSetIds || [];
+        for (const id of syncedIds) {
+          const found = nextSets.find((s) => s.id === id);
+          if (found) {
+            await syncVocabSetToCloud(cloudUser.uid, found);
+          }
+        }
+        await publishClassroomBundle(
+          cloudUser.uid,
+          cloudBundleId,
+          cloudUser.displayName || session?.name || 'Giáo viên',
+          next,
+        );
+      });
       return next;
     });
   };
@@ -1472,9 +1593,14 @@ export default function App() {
                   <TeacherBankView
                     state={state}
                     onAddQuestion={handleAddQuestion}
+                    onAddQuestions={handleAddQuestions}
                     onDeleteQuestion={handleDeleteQuestion}
                     onAddTopic={handleAddTopic}
+                    onDeleteTopics={handleDeleteTopics}
+                    onDeleteAllTopics={handleDeleteAllTopics}
+                    onClearTopicQuestions={handleClearTopicQuestions}
                     onAssignTopicToQuestions={handleAssignTopicToQuestions}
+                    onUpdateQuestionTags={handleUpdateQuestionTags}
                     onCreateMatrixForTopic={(topic) => {
                       setMatrixPresetTopic(topic);
                       setTeacherTab('matrix');
@@ -1492,9 +1618,8 @@ export default function App() {
                 {teacherTab === 'vocab_admin' && (
                   <TeacherVocabAdminView
                     state={state}
-                    onAddVocabWord={handleAddVocabWord}
-                    onImportVocabWords={handleImportVocabWords}
-                    onCreateVocabSet={handleCreateVocabSet}
+                    onUpdateVocabSets={handleUpdateVocabSets}
+                    onDeleteVocabSet={handleDeleteVocabSet}
                     onDeleteVocabWord={handleDeleteVocabWord}
                   />
                 )}

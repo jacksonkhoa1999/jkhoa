@@ -407,7 +407,8 @@ export function buildSampleExcelBytes(): Uint8Array {
   ws['!cols'] = [{ wch: 24 }, { wch: 18 }, { wch: 14 }, { wch: 12 }];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'DanhSachHocSinh');
-  return XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as Uint8Array;
+  const raw = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer | Uint8Array;
+  return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
 }
 
 /** Build an Excel (.xlsx) credentials export file for handing out student accounts */
@@ -425,7 +426,8 @@ export function buildCredentialsExcelBytes(credentials: CreatedStudentCredential
   ws['!cols'] = [{ wch: 24 }, { wch: 20 }, { wch: 16 }, { wch: 22 }];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'TaiKhoanHocSinh');
-  return XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as Uint8Array;
+  const raw = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer | Uint8Array;
+  return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
 }
 
 export function normalizeClassKey(name: string): string {

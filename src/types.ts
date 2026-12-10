@@ -67,12 +67,23 @@ export interface AuthSession {
   loggedInAt: number;
 }
 
+export type GradeLevel = 'Khối 10' | 'Khối 11' | 'Khối 12';
+
+export type QuestionCategoryTag =
+  | 'Từ vựng'
+  | 'Ngữ pháp'
+  | 'Sắp xếp trật tự câu'
+  | 'Đoạn văn';
+
 export interface QuestionBankItem {
   id: string;
   subject: string;
+  gradeLevel?: GradeLevel;
   topic: string;
+  categoryTag?: QuestionCategoryTag;
   level: CognitiveLevel;
   type: QuestionType;
+  passage?: string;
   prompt: string;
   options?: Record<'A' | 'B' | 'C' | 'D', string>;
   statements?: Record<'a' | 'b' | 'c' | 'd', string>;
@@ -299,4 +310,6 @@ export interface AppState {
   savedWordIds: string[];
   teacherAccount: TeacherAccount | null;
   questionTopics: string[];
+  hiddenQuestionTopics?: string[];
+  questionTopicGrades?: Record<string, GradeLevel[]>;
 }

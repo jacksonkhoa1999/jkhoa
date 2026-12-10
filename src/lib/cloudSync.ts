@@ -587,6 +587,17 @@ export async function syncVocabSetToCloud(uid: string, set: VocabSet): Promise<v
   }
 }
 
+/** Delete a vocab set from teacher subcollection in Firestore */
+export async function deleteVocabSetFromCloud(uid: string, setId: string): Promise<void> {
+  const id = safeDocId(setId, 'vs');
+  const path = `teachers/${uid}/vocabSets/${id}`;
+  try {
+    await deleteDoc(doc(db, 'teachers', uid, 'vocabSets', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 /** Sync an assignment to teacher subcollection */
 export async function syncAssignmentToCloud(uid: string, asg: Assignment): Promise<void> {
   const id = safeDocId(asg.id, 'asg');

@@ -1,5 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Filter, Plus, Send, Shuffle, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CheckSquare,
+  ChevronDown,
+  ChevronUp,
+  Filter,
+  GraduationCap,
+  Plus,
+  Send,
+  Shuffle,
+  Square,
+  Trash2,
+} from 'lucide-react';
 import type {
   AppState,
   Assignment,
@@ -7,19 +20,27 @@ import type {
   CognitiveLevel,
   ExamMatrixRow,
   GeneratedExamQuestion,
+  GradeLevel,
   QuestionType,
 } from '../types';
 import {
   evaluateMatrixCapacity,
+  filterQuestionBank,
   foldVietnamese,
   formatCorrectAnswer,
   generateExamFromMatrix,
   getAvailableTopics,
   getTopicDisplayLabel,
+  getTopicsForGrade,
+  GRADE_LEVELS,
+  inferQuestionCategoryTag,
+  inferQuestionGradeLevel,
   LEVEL_LABELS,
+  MATRIX_ANY_SELECTED_TOPIC,
   type MatrixShortageDetail,
 } from '../lib/engine';
 import { sfx } from '../lib/audio';
+import { QuestionContentBlock } from './QuestionContentBlock';
 
 interface TeacherMatrixViewProps {
   state: AppState;
@@ -34,26 +55,95 @@ export function TeacherMatrixView({
   onClearPreset,
   onPublishAssignment,
 }: TeacherMatrixViewProps) {
+  // Grade level classification filter ('all' | 'Khối 10' | 'Khối 11' | 'Khối 12')
+  const [gradeFilter, setGradeFilter] = useState<string>('all');
+
   const availableTopics = useMemo(
-    () => getAvailableTopics(state.questionBank, state.questionTopics),
-    [state.questionBank, state.questionTopics],
+    () =>
+      getTopicsForGrade(
+        state.questionBank,
+        state.questionTopics,
+        state.vocabSets,
+        state.hiddenQuestionTopics,
+        state.questionTopicGrades,
+        gradeFilter,
+      ),
+    [
+      state.questionBank,
+      state.questionTopics,
+      state.vocabSets,
+      state.hiddenQuestionTopics,
+      state.questionTopicGrades,
+      gradeFilter,
+    ],
+  );
+
+  // Multi-select checkbox topic sources from Question Bank
+  const [selectedTopics, setSelectedTopics] = useState<string[]>(() =>
+    getAvailableTopics(
+      state.questionBank,
+      state.questionTopics,
+      state.vocabSets,
+      state.hiddenQuestionTopics,
+    ),
+  );
+  const [showSourcePool, setShowSourcePool] = useState<boolean>(true);
+
+  // Keep selectedTopics clean if topics are deleted, without overriding user's manual unchecked choices
+  const validSelectedTopics = useMemo(() => {
+    const validMap = new Map(availableTopics.map((t) => [foldVietnamese(t), t]));
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const s of selectedTopics) {
+      const k = foldVietnamese(s);
+      const canonical = validMap.get(k);
+      if (canonical && !seen.has(k)) {
+        seen.add(k);
+        out.push(canonical);
+      }
+    }
+    return out;
+  }, [availableTopics, selectedTopics]);
+
+  const gradeCounts = useMemo(() => {
+    const counts: Record<GradeLevel, number> = {
+      'Khối 10': 0,
+      'Khối 11': 0,
+      'Khối 12': 0,
+    };
+    for (const q of state.questionBank) {
+      counts[inferQuestionGradeLevel(q)] += 1;
+    }
+    return counts;
+  }, [state.questionBank]);
+
+  const gradeScopedBank = useMemo(
+    () => filterQuestionBank(state.questionBank, { gradeLevel: gradeFilter }),
+    [state.questionBank, gradeFilter],
   );
 
   const topicQuestionCounts = useMemo(() => {
     const map = new Map<string, number>();
-    for (const q of state.questionBank) {
+    for (const q of gradeScopedBank) {
       map.set(foldVietnamese(q.topic), (map.get(foldVietnamese(q.topic)) || 0) + 1);
     }
     return map;
-  }, [state.questionBank]);
+  }, [gradeScopedBank]);
+
+  // Live filtered question pool matching selected Khối lớp AND checked topics ONLY
+  const matchingSourceQuestions = useMemo(
+    () =>
+      filterQuestionBank(state.questionBank, {
+        gradeLevel: gradeFilter,
+        topics: validSelectedTopics,
+      }),
+    [state.questionBank, gradeFilter, validSelectedTopics],
+  );
 
   const [title, setTitle] = useState('Đề kiểm tra tổng hợp từ Ma trận thông minh');
   const [classId, setClassId] = useState(state.classes[0]?.id || 'cls-10a1');
   const [mode, setMode] = useState<AssignmentMode>('exam');
   const [duration, setDuration] = useState(15);
-
-  // Strict source topic lock ('all' = each row picks its own strict topic; specific topic = entire exam pulls ONLY from that topic)
-  const [sourceTopicFilter, setSourceTopicFilter] = useState<string>('all');
 
   const [rows, setRows] = useState<ExamMatrixRow[]>([
     { id: 'm-1', topic: 'Grammar & Tenses', level: 'nb', type: 'mcq', count: 2, pointsPerQuestion: 1 },
@@ -76,7 +166,8 @@ export function TeacherMatrixView({
       (q) => q.type === 'tf4' && foldVietnamese(q.topic) === foldVietnamese(presetTopic),
     ).length;
 
-    setSourceTopicFilter(presetTopic);
+    setGradeFilter('all');
+    setSelectedTopics([presetTopic]);
     setTitle(`Đề kiểm tra chuyên đề: ${displayLabel}`);
     setMode('exam');
     setDuration(15);
@@ -118,21 +209,63 @@ export function TeacherMatrixView({
     onClearPreset();
   }, [presetTopic, onClearPreset, state.questionBank]);
 
-  const handleSelectSourceTopic = (nextTopic: string) => {
-    setSourceTopicFilter(nextTopic);
+  // Keep row topics synced inside checked topics (remap unchecked row topics to MATRIX_ANY_SELECTED_TOPIC)
+  const syncRowsToSelectedTopics = (nextSelected: string[]) => {
+    const allowedFolded = new Set(nextSelected.map((t) => foldVietnamese(t)));
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.topic === MATRIX_ANY_SELECTED_TOPIC) return r;
+        if (allowedFolded.has(foldVietnamese(r.topic))) return r;
+        return {
+          ...r,
+          topic: MATRIX_ANY_SELECTED_TOPIC,
+        };
+      }),
+    );
+  };
+
+  const handleToggleTopicCheckbox = (topicName: string) => {
+    const folded = foldVietnamese(topicName);
+    const exists = validSelectedTopics.some((t) => foldVietnamese(t) === folded);
+    const nextSelected = exists
+      ? validSelectedTopics.filter((t) => foldVietnamese(t) !== folded)
+      : [...validSelectedTopics, topicName];
+    setSelectedTopics(nextSelected);
+    syncRowsToSelectedTopics(nextSelected);
     setPreview(null);
     setShortages([]);
     setPublishedNotice('');
-    if (nextTopic !== 'all') {
-      const displayLabel = getTopicDisplayLabel(nextTopic);
-      setTitle(`Đề kiểm tra chủ đề: ${displayLabel}`);
-      setRows((prev) => prev.map((r) => ({ ...r, topic: nextTopic })));
-    }
+  };
+
+  const handleSelectAllTopics = () => {
+    setSelectedTopics(availableTopics);
+    setPreview(null);
+    setShortages([]);
+    setPublishedNotice('');
+  };
+
+  const handleClearAllTopics = () => {
+    setSelectedTopics([]);
+    setRows((prev) => prev.map((r) => ({ ...r, topic: MATRIX_ANY_SELECTED_TOPIC })));
+    setPreview(null);
+    setShortages([]);
+    setPublishedNotice('');
+  };
+
+  const handleSelectGrade = (nextGrade: string) => {
+    setGradeFilter(nextGrade);
+    setPreview(null);
+    setShortages([]);
+    setPublishedNotice('');
   };
 
   const capacity = useMemo(
-    () => evaluateMatrixCapacity(state.questionBank, rows, 1, sourceTopicFilter),
-    [state.questionBank, rows, sourceTopicFilter],
+    () =>
+      evaluateMatrixCapacity(state.questionBank, rows, 1, {
+        gradeLevel: gradeFilter,
+        filterTopics: validSelectedTopics,
+      }),
+    [state.questionBank, rows, gradeFilter, validSelectedTopics],
   );
 
   const handleUpdateRow = (id: string, patch: Partial<ExamMatrixRow>) => {
@@ -141,9 +274,9 @@ export function TeacherMatrixView({
 
   const handleAddRow = () => {
     const defaultTopic =
-      sourceTopicFilter !== 'all'
-        ? sourceTopicFilter
-        : availableTopics[rows.length % availableTopics.length] || 'Grammar & Tenses';
+      validSelectedTopics.length === 1
+        ? validSelectedTopics[0]
+        : MATRIX_ANY_SELECTED_TOPIC;
     setRows((prev) => [
       ...prev,
       {
@@ -160,7 +293,8 @@ export function TeacherMatrixView({
   const handleGenerate = () => {
     sfx.pop();
     const res = generateExamFromMatrix(state.questionBank, rows, Math.random, {
-      filterTopic: sourceTopicFilter,
+      gradeLevel: gradeFilter,
+      filterTopics: validSelectedTopics,
     });
     setPreview(res.questions);
     setShortages(res.shortages);
@@ -172,7 +306,8 @@ export function TeacherMatrixView({
       preview !== null
         ? { questions: preview, shortages }
         : generateExamFromMatrix(state.questionBank, rows, Math.random, {
-            filterTopic: sourceTopicFilter,
+            gradeLevel: gradeFilter,
+            filterTopics: validSelectedTopics,
           });
     setShortages(generatedRes.shortages);
     if (!generatedRes.questions.length) {
@@ -180,16 +315,17 @@ export function TeacherMatrixView({
       return;
     }
 
+    const gradeNote = gradeFilter !== 'all' ? `${gradeFilter} · ` : '';
     const topicNote =
-      sourceTopicFilter !== 'all'
-        ? `Chủ đề: ${getTopicDisplayLabel(sourceTopicFilter)}. `
+      validSelectedTopics.length > 0
+        ? `Chủ đề: ${validSelectedTopics.map(getTopicDisplayLabel).join(', ')}. `
         : '';
     const targetCls = state.classes.find((c) => c.id === classId)?.name || classId;
     const newAssignment: Assignment = {
       id: `asg-${Date.now()}`,
       classId,
       title: title.trim() || 'Đề kiểm tra mới',
-      instructions: `${topicNote}Đề được trộn chặt chẽ từ Ngân hàng câu hỏi đúng chủ đề đã chọn (tự động đảo đáp án A/B/C/D).`,
+      instructions: `${gradeNote}${topicNote}Đề được trộn chặt chẽ từ Ngân hàng câu hỏi theo khối lớp và các chủ đề đã tích chọn (tự động đảo đáp án A/B/C/D).`,
       mode,
       durationMinutes: Math.max(5, duration),
       dueDateLabel: 'Mới phát hành hôm nay',
@@ -200,7 +336,7 @@ export function TeacherMatrixView({
     onPublishAssignment(newAssignment);
     setPreview(generatedRes.questions);
     setPublishedNotice(
-      `Đã phát hành "${newAssignment.title}" (${generatedRes.questions.length} câu đúng chủ đề) tới lớp ${targetCls}!`,
+      `Đã phát hành "${newAssignment.title}" (${generatedRes.questions.length} câu đúng nguồn đã chọn) tới lớp ${targetCls}!`,
     );
   };
 
@@ -210,7 +346,7 @@ export function TeacherMatrixView({
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4 dark:border-slate-800">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
-              Trình sinh đề chuẩn xác · Chỉ lấy câu hỏi đúng chủ đề từ Ngân hàng
+              Trình sinh đề chuẩn xác · Lọc theo Khối lớp & Tích chọn Chủ đề nguồn
             </p>
             <h1 className="mt-0.5 text-2xl font-extrabold text-slate-900 dark:text-white">
               Ma Trận Đề Thi Chuẩn GD&ĐT
@@ -232,41 +368,192 @@ export function TeacherMatrixView({
           </div>
         </div>
 
-        {/* Strict Source Topic Lock Banner */}
-        <div className="mt-5 rounded-xl border border-blue-200/80 bg-blue-50/50 p-4 dark:border-blue-900/60 dark:bg-blue-950/25">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        {/* Grade Level + Multi-Topic Checkbox Source Picker */}
+        <div className="mt-5 space-y-4 rounded-xl border border-blue-200/80 bg-blue-50/40 p-4 dark:border-blue-900/60 dark:bg-blue-950/20">
+          {/* 1. Phân loại theo Khối lớp */}
+          <div>
             <div className="flex items-center gap-2">
-              <Filter className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-              <div>
-                <label
-                  htmlFor="matrix-source-topic"
-                  className="block text-xs font-extrabold text-blue-900 dark:text-blue-200"
-                >
-                  Chọn chủ đề nguồn từ Ngân hàng câu hỏi
-                </label>
-                <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  Khi chọn 1 chủ đề cố định, Ma trận sẽ <strong>chỉ lấy đúng các câu hỏi thuộc chủ đề đó</strong> trong Ngân hàng, không bao giờ trộn lẫn chủ đề khác.
-                </p>
-              </div>
+              <GraduationCap className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+              <p className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100">
+                Phân loại Khối lớp
+              </p>
             </div>
-            <select
-              id="matrix-source-topic"
-              value={sourceTopicFilter}
-              onChange={(e) => handleSelectSourceTopic(e.target.value)}
-              className="min-w-[260px] rounded-xl border border-blue-300 bg-white px-3.5 py-2 text-xs font-extrabold text-slate-900 dark:border-blue-800 dark:bg-slate-900 dark:text-white"
-            >
-              <option value="all">
-                Nhiều chủ đề (mỗi dòng tự chọn đúng chủ đề riêng)
-              </option>
-              {availableTopics.map((t) => {
-                const count = topicQuestionCounts.get(foldVietnamese(t)) || 0;
+            <div className="mt-2.5 flex flex-wrap gap-2" role="group" aria-label="Chọn Khối lớp cho Ma trận">
+              <button
+                type="button"
+                onClick={() => handleSelectGrade('all')}
+                className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                  gradeFilter === 'all'
+                    ? 'border-indigo-600 bg-indigo-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                }`}
+              >
+                Tất cả khối ({state.questionBank.length})
+              </button>
+              {GRADE_LEVELS.map((grade) => {
+                const active = gradeFilter === grade;
                 return (
-                  <option key={t} value={t}>
-                    Chỉ lấy chủ đề: {getTopicDisplayLabel(t)} ({count} câu trong kho)
-                  </option>
+                  <button
+                    key={grade}
+                    type="button"
+                    onClick={() => handleSelectGrade(grade)}
+                    className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                      active
+                        ? 'border-indigo-600 bg-indigo-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                    }`}
+                  >
+                    {grade}{' '}
+                    <span className="font-mono-num opacity-80">({gradeCounts[grade] || 0})</span>
+                  </button>
                 );
               })}
-            </select>
+            </div>
+          </div>
+
+          {/* 2. Tích chọn nhiều chủ đề nguồn */}
+          <div className="border-t border-blue-200/70 pt-3.5 dark:border-blue-900/50">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Filter className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                <div>
+                  <p className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100">
+                    Tích chọn các Chủ đề nguồn từ Ngân hàng câu hỏi ({validSelectedTopics.length}/
+                    {availableTopics.length})
+                  </p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Chỉ hiển thị và lấy đúng các câu hỏi thuộc các chủ đề bạn tích chọn (không trộn chủ đề khác).
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSelectAllTopics}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <CheckSquare className="h-3.5 w-3.5 text-blue-600" />
+                  Chọn tất cả
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearAllTopics}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                >
+                  <Square className="h-3.5 w-3.5 text-slate-400" />
+                  Bỏ chọn hết
+                </button>
+              </div>
+            </div>
+
+            <div
+              className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
+              role="group"
+              aria-label="Tích chọn chủ đề nguồn cho Ma trận"
+            >
+              {availableTopics.map((t) => {
+                const count = topicQuestionCounts.get(foldVietnamese(t)) || 0;
+                const isChecked = validSelectedTopics.some(
+                  (s) => foldVietnamese(s) === foldVietnamese(t),
+                );
+                return (
+                  <label
+                    key={t}
+                    className={`flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                      isChecked
+                        ? 'border-blue-500 bg-white text-blue-900 shadow-2xs dark:border-blue-500 dark:bg-blue-950/50 dark:text-blue-200'
+                        : 'border-slate-200 bg-white/70 text-slate-600 hover:bg-white dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-400'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => handleToggleTopicCheckbox(t)}
+                        className="h-4 w-4 shrink-0 rounded border-slate-300 accent-blue-600"
+                      />
+                      <span className="truncate">{getTopicDisplayLabel(t)}</span>
+                    </span>
+                    <span className="font-mono-num shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      {count} câu
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3. Live Filtered Source Pool Preview (ONLY checked topics & grade) */}
+          <div className="border-t border-blue-200/70 pt-3 dark:border-blue-900/50">
+            <button
+              type="button"
+              onClick={() => setShowSourcePool((v) => !v)}
+              className="flex w-full items-center justify-between text-left text-xs font-extrabold text-blue-900 dark:text-blue-200"
+            >
+              <span>
+                Nguồn câu hỏi khớp với bộ lọc hiện tại:{' '}
+                <span className="font-mono-num text-blue-600 dark:text-blue-400">
+                  {matchingSourceQuestions.length} câu hỏi
+                </span>
+                {gradeFilter !== 'all' ? ` · ${gradeFilter}` : ''}
+                {validSelectedTopics.length > 0
+                  ? ` · ${validSelectedTopics.map(getTopicDisplayLabel).join(', ')}`
+                  : ' · Chưa tích chọn chủ đề nào'}
+              </span>
+              {showSourcePool ? (
+                <ChevronUp className="h-4 w-4 shrink-0" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0" />
+              )}
+            </button>
+
+            {showSourcePool && (
+              <div
+                data-testid="matrix-source-pool"
+                className="mt-2.5 max-h-56 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200/80 bg-white p-3 dark:border-slate-800 dark:bg-slate-900/70"
+              >
+                {validSelectedTopics.length === 0 ? (
+                  <p className="py-4 text-center text-xs font-semibold text-amber-700 dark:text-amber-400">
+                    Hãy tích chọn ít nhất 1 chủ đề ở trên để hiển thị câu hỏi nguồn từ Ngân hàng câu hỏi.
+                  </p>
+                ) : matchingSourceQuestions.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                    Chưa có câu hỏi nào trong Ngân hàng khớp với{' '}
+                    {gradeFilter !== 'all' ? `${gradeFilter} và ` : ''}các chủ đề đã tích chọn.
+                  </p>
+                ) : (
+                  matchingSourceQuestions.map((q) => (
+                    <div
+                      key={q.id}
+                      data-source-topic={q.topic}
+                      data-source-grade={inferQuestionGradeLevel(q)}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-950/40"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                          <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">
+                            {inferQuestionGradeLevel(q)}
+                          </span>
+                          <span className="rounded bg-blue-100 px-1.5 py-0.5 text-blue-800 dark:bg-blue-950 dark:text-blue-300">
+                            {getTopicDisplayLabel(q.topic)}
+                          </span>
+                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                            {inferQuestionCategoryTag(q)}
+                          </span>
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                            {LEVEL_LABELS[q.level]}
+                          </span>
+                        </div>
+                        <QuestionContentBlock question={q} variant="compact" className="mt-1.5" />
+                      </div>
+                      <span className="shrink-0 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        {q.type === 'tf4' ? 'Đúng/Sai 4 ý' : 'Trắc nghiệm'}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -338,7 +625,7 @@ export function TeacherMatrixView({
                 <th className="px-2 pb-2.5">Dạng câu</th>
                 <th className="px-2 pb-2.5">Số câu</th>
                 <th className="px-2 pb-2.5">Điểm/câu</th>
-                <th className="px-2 pb-2.5">Kho đúng chủ đề</th>
+                <th className="px-2 pb-2.5">Kho đúng nguồn</th>
                 <th className="pb-2.5 pl-2 text-right">Xóa</th>
               </tr>
             </thead>
@@ -346,17 +633,26 @@ export function TeacherMatrixView({
               {rows.map((row) => {
                 const capRow = capacity.rows.find((c) => c.rowId === row.id);
                 const ok = capRow ? capRow.shortageOne === 0 : true;
-                const locked = sourceTopicFilter !== 'all';
+                const rowTopicInSelected =
+                  row.topic === MATRIX_ANY_SELECTED_TOPIC ||
+                  validSelectedTopics.some((t) => foldVietnamese(t) === foldVietnamese(row.topic));
+                const effectiveSelectValue = rowTopicInSelected
+                  ? row.topic
+                  : MATRIX_ANY_SELECTED_TOPIC;
                 return (
                   <tr key={row.id}>
                     <td className="py-2.5 pr-3">
                       <select
-                        disabled={locked}
-                        value={locked ? sourceTopicFilter : row.topic}
+                        aria-label="Chủ đề dòng ma trận"
+                        disabled={validSelectedTopics.length === 0}
+                        value={effectiveSelectValue}
                         onChange={(e) => handleUpdateRow(row.id, { topic: e.target.value })}
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800 disabled:opacity-75 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                       >
-                        {availableTopics.map((t) => {
+                        <option value={MATRIX_ANY_SELECTED_TOPIC}>
+                          Tất cả chủ đề đã tích ({matchingSourceQuestions.length} câu)
+                        </option>
+                        {validSelectedTopics.map((t) => {
                           const cnt = topicQuestionCounts.get(foldVietnamese(t)) || 0;
                           return (
                             <option key={t} value={t}>
@@ -428,7 +724,7 @@ export function TeacherMatrixView({
                             : 'text-amber-600 dark:text-amber-400'
                         }
                       >
-                        {capRow?.exactAvailable ?? 0} khớp mức · {capRow?.topicAvailable ?? 0} trong chủ đề
+                        {capRow?.exactAvailable ?? 0} khớp mức · {capRow?.topicAvailable ?? 0} trong nguồn
                       </span>
                     </td>
                     <td className="py-2.5 pl-2 text-right">
@@ -462,16 +758,18 @@ export function TeacherMatrixView({
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
+              disabled={validSelectedTopics.length === 0}
               onClick={handleGenerate}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-600 px-4 py-2 text-xs font-bold text-blue-600 hover:bg-blue-50 dark:border-blue-400 dark:text-blue-400 dark:hover:bg-blue-950/50"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-600 px-4 py-2 text-xs font-bold text-blue-600 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-blue-400 dark:text-blue-400 dark:hover:bg-blue-950/50"
             >
               <Shuffle className="h-3.5 w-3.5" />
               Trộn đề xem trước
             </button>
             <button
               type="button"
+              disabled={validSelectedTopics.length === 0}
               onClick={handlePublish}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-5 py-2 text-xs font-bold text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-5 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
               Phát hành cho lớp
@@ -485,12 +783,18 @@ export function TeacherMatrixView({
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <div className="space-y-1">
               <p className="font-extrabold">
-                Một số dòng ma trận vượt quá số câu hiện có trong đúng chủ đề:
+                Một số dòng ma trận vượt quá số câu hiện có trong nguồn đã chọn:
               </p>
               {shortages.map((s) => (
                 <p key={s.rowId}>
-                  • Chủ đề <strong>{getTopicDisplayLabel(s.topic)}</strong> ({s.type === 'tf4' ? 'Đúng/Sai 4 ý' : 'Trắc nghiệm'}): yêu cầu {s.requested} câu, ngân hàng hiện có{' '}
-                  <strong>{s.picked} câu</strong> (đã giữ nghiêm chỉ lấy câu đúng chủ đề, không trộn chủ đề khác).
+                  •{' '}
+                  <strong>
+                    {s.topic === MATRIX_ANY_SELECTED_TOPIC
+                      ? 'Các chủ đề đã tích chọn'
+                      : `Chủ đề ${getTopicDisplayLabel(s.topic)}`}
+                  </strong>{' '}
+                  ({s.type === 'tf4' ? 'Đúng/Sai 4 ý' : 'Trắc nghiệm'}): yêu cầu {s.requested} câu,
+                  nguồn hiện có <strong>{s.picked} câu</strong> (giữ nghiêm không trộn câu ngoài khối/chủ đề đã chọn).
                 </p>
               ))}
             </div>
@@ -509,11 +813,11 @@ export function TeacherMatrixView({
       {preview !== null && (
         <section className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#161B22]">
           <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-            Bản xem trước đề vừa trộn ({preview.length} câu đúng chủ đề · Đã đảo đáp án A/B/C/D)
+            Bản xem trước đề vừa trộn ({preview.length} câu đúng nguồn đã chọn · Đã đảo đáp án A/B/C/D)
           </h2>
           {preview.length === 0 ? (
             <p className="mt-3 text-xs font-semibold text-amber-700 dark:text-amber-400">
-              Không tìm thấy câu hỏi nào khớp đúng chủ đề và dạng câu đã chọn trong Ngân hàng câu hỏi. Hãy thêm câu hỏi vào chủ đề này trong mục Ngân hàng câu hỏi trước.
+              Không tìm thấy câu hỏi nào khớp với Khối lớp và các Chủ đề đã tích chọn. Hãy kiểm tra lại lựa chọn hoặc thêm câu hỏi trong Ngân hàng câu hỏi.
             </p>
           ) : (
             <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
@@ -521,13 +825,17 @@ export function TeacherMatrixView({
                 <div key={q.questionNumber} className="py-3.5 first:pt-0 last:pb-0">
                   <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                     Câu {q.questionNumber} ·{' '}
+                    <span className="font-bold text-indigo-700 dark:text-indigo-400">
+                      {inferQuestionGradeLevel(q)}
+                    </span>{' '}
+                    ·{' '}
                     <strong className="text-blue-700 dark:text-blue-400">
                       {getTopicDisplayLabel(q.topic)}
                     </strong>{' '}
                     · {LEVEL_LABELS[q.level]} ·{' '}
                     <span className="font-mono-num">{q.pointsPerQuestion} điểm</span>
                   </p>
-                  <p className="mt-1 text-sm font-bold text-slate-900 dark:text-white">{q.prompt}</p>
+                  <QuestionContentBlock question={q} className="mt-2" />
                   {q.type === 'mcq' && q.options && (
                     <div className="mt-2 grid grid-cols-2 gap-1.5 text-xs text-slate-700 dark:text-slate-300">
                       {(['A', 'B', 'C', 'D'] as const).map((l) => (

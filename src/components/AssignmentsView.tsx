@@ -20,6 +20,7 @@ import {
   SKILL_SHORT_LABELS,
 } from '../lib/engine';
 import { sfx } from '../lib/audio';
+import { QuestionContentBlock } from './QuestionContentBlock';
 
 interface AssignmentsViewProps {
   state: AppState;
@@ -125,7 +126,7 @@ export function AssignmentsView({ state, activeStudentId, onSubmitAssignment }: 
                     {detail?.earned ?? 0}/{q.pointsPerQuestion} điểm
                   </span>
                 </div>
-                <p className="mt-2.5 text-sm font-bold text-slate-900 dark:text-white">{q.prompt}</p>
+                <QuestionContentBlock question={q} variant="exam" className="mt-3" />
                 <p className="mt-2 text-xs font-bold text-emerald-700 dark:text-emerald-400">
                   Đáp án chuẩn: {formatCorrectAnswer(q)}
                 </p>
@@ -342,9 +343,7 @@ function ExamRoom({
                 </span>
               </div>
 
-              <p className="mt-3 text-base font-bold leading-relaxed text-slate-900 dark:text-white">
-                {q.prompt}
-              </p>
+              <QuestionContentBlock question={q} variant="exam" className="mt-3" />
 
               {q.type === 'mcq' && q.options && (
                 <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">

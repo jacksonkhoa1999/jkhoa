@@ -184,12 +184,14 @@ export function LearningPathView({ state, onCompleteNode }: LearningPathViewProp
                       const isCurrent = node.nodeKey === currentNodeKey;
                       const offsets = ['ml-0', 'ml-10 sm:ml-16', 'ml-16 sm:ml-24', 'ml-6 sm:ml-12'];
 
+                      const hasWords = node.words.length > 0;
                       return (
                         <div key={node.nodeKey} className={`flex items-center gap-4 ${offsets[idx % offsets.length]}`}>
                           <button
                             type="button"
-                            disabled={!isUnlocked}
+                            disabled={!isUnlocked || !hasWords}
                             onClick={() => {
+                              if (!hasWords) return;
                               sfx.pop();
                               setActiveNode(node);
                             }}

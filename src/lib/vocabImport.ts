@@ -263,16 +263,621 @@ export function buildVocabWordsFromRows(
   return { words, skippedDuplicates };
 }
 
+const TOPIC_HUES = [210, 158, 34, 265, 340, 192];
+
+/** Find an existing vocab set whose title or topic matches the entered topic name (accent & case insensitive) */
+export function findVocabSetByTopicName(sets: VocabSet[], topicName: string): VocabSet | undefined {
+  const key = foldVietnamese(topicName.trim());
+  if (!key) return undefined;
+  return (
+    sets.find((s) => foldVietnamese(s.title) === key) ||
+    sets.find((s) => foldVietnamese(s.topic) === key)
+  );
+}
+
+function reindexVocabSets(sets: VocabSet[]): VocabSet[] {
+  return sets.map((s, idx) => ({
+    ...s,
+    sortOrder: idx + 1,
+  }));
+}
+
+/** Add a single word into a named topic, automatically merging into an existing matching topic or creating one */
+export function upsertVocabWordByTopic(
+  sets: VocabSet[],
+  topicName: string,
+  wordDraft: {
+    id?: string;
+    word: string;
+    ipa?: string;
+    meaning: string;
+    example?: string;
+    tip?: string;
+  },
+): {
+  vocabSets: VocabSet[];
+  targetSetId: string;
+  targetTopicName: string;
+  createdNewTopic: boolean;
+  duplicateWord: boolean;
+} {
+  const cleanTopic = topicName.trim();
+  const cleanWord = wordDraft.word.trim().replace(/\s+/g, ' ');
+  const cleanMeaning = wordDraft.meaning.trim();
+  if (!cleanTopic || !cleanWord || !cleanMeaning) {
+    return {
+      vocabSets: sets,
+      targetSetId: '',
+      targetTopicName: cleanTopic,
+      createdNewTopic: false,
+      duplicateWord: false,
+    };
+  }
+
+  const existingSet = findVocabSetByTopicName(sets, cleanTopic);
+  if (existingSet) {
+    const dup = existingSet.words.some(
+      (w) => w.word.trim().toLowerCase() === cleanWord.toLowerCase(),
+    );
+    if (dup) {
+      return {
+        vocabSets: sets,
+        targetSetId: existingSet.id,
+        targetTopicName: existingSet.title,
+        createdNewTopic: false,
+        duplicateWord: true,
+      };
+    }
+
+    const newWord: VocabWord = {
+      id: wordDraft.id || `w-gv-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      setId: existingSet.id,
+      word: cleanWord,
+      ipa: wordDraft.ipa?.trim() || `/${cleanWord.toLowerCase()}/`,
+      syllables: buildSyllablesForWord(cleanWord),
+      meaning: cleanMeaning,
+      example: wordDraft.example?.trim() || `Students practice the word "${cleanWord}" in class.`,
+      tip: wordDraft.tip?.trim() || 'Từ mới giáo viên bổ sung vào chủ đề.',
+    };
+
+    const nextSets = sets.map((s) =>
+      s.id === existingSet.id ? { ...s, words: [...s.words, newWord] } : s,
+    );
+
+    return {
+      vocabSets: nextSets,
+      targetSetId: existingSet.id,
+      targetTopicName: existingSet.title,
+      createdNewTopic: false,
+      duplicateWord: false,
+    };
+  }
+
+  const newSetId = `vs-topic-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  const newWord: VocabWord = {
+    id: wordDraft.id || `w-gv-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    setId: newSetId,
+    word: cleanWord,
+    ipa: wordDraft.ipa?.trim() || `/${cleanWord.toLowerCase()}/`,
+    syllables: buildSyllablesForWord(cleanWord),
+    meaning: cleanMeaning,
+    example: wordDraft.example?.trim() || `Students practice the word "${cleanWord}" in class.`,
+    tip: wordDraft.tip?.trim() || 'Từ mới giáo viên bổ sung vào chủ đề.',
+  };
+
+  const newSet: VocabSet = {
+    id: newSetId,
+    title: cleanTopic,
+    topic: cleanTopic,
+    partName: `Chủ đề ${sets.length + 1}`,
+    hue: TOPIC_HUES[sets.length % TOPIC_HUES.length],
+    sortOrder: sets.length + 1,
+    words: [newWord],
+  };
+
+  return {
+    vocabSets: reindexVocabSets([...sets, newSet]),
+    targetSetId: newSetId,
+    targetTopicName: cleanTopic,
+    createdNewTopic: true,
+    duplicateWord: false,
+  };
+}
+
+/** Ensure a topic exists by name (reuses existing matching topic instead of creating duplicates) */
+export function ensureVocabTopicSet(
+  sets: VocabSet[],
+  topicName: string,
+): {
+  vocabSets: VocabSet[];
+  setId: string;
+  topicName: string;
+  createdNew: boolean;
+} {
+  const cleanTopic = topicName.trim();
+  if (!cleanTopic) {
+    return { vocabSets: sets, setId: '', topicName: '', createdNew: false };
+  }
+  const existing = findVocabSetByTopicName(sets, cleanTopic);
+  if (existing) {
+    return {
+      vocabSets: sets,
+      setId: existing.id,
+      topicName: existing.title,
+      createdNew: false,
+    };
+  }
+  const newSetId = `vs-topic-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  const created: VocabSet = {
+    id: newSetId,
+    title: cleanTopic,
+    topic: cleanTopic,
+    partName: `Chủ đề ${sets.length + 1}`,
+    hue: TOPIC_HUES[sets.length % TOPIC_HUES.length],
+    sortOrder: sets.length + 1,
+    words: [],
+  };
+  return {
+    vocabSets: reindexVocabSets([...sets, created]),
+    setId: newSetId,
+    topicName: cleanTopic,
+    createdNew: true,
+  };
+}
+
+export interface TopicImportSummaryItem {
+  setId: string;
+  topicName: string;
+  added: number;
+  skipped: number;
+  created: boolean;
+}
+
+/** Import parsed vocab rows either into 1 unified shared topic or strictly grouped by the Chủ đề column */
+export function importVocabRowsGroupedByTopic(
+  sets: VocabSet[],
+  rows: ParsedVocabRow[],
+  options: {
+    mode: 'single_topic' | 'by_column';
+    sharedTopicName: string;
+  },
+): {
+  vocabSets: VocabSet[];
+  summary: TopicImportSummaryItem[];
+  totalAdded: number;
+  totalSkipped: number;
+  primarySetId: string;
+} {
+  const fallbackTopic = options.sharedTopicName.trim();
+  if (!rows.length) {
+    return { vocabSets: sets, summary: [], totalAdded: 0, totalSkipped: 0, primarySetId: '' };
+  }
+
+  const groups = new Map<string, { displayName: string; rows: ParsedVocabRow[] }>();
+
+  for (const row of rows) {
+    const rawTopic =
+      options.mode === 'single_topic'
+        ? fallbackTopic
+        : row.setTitle.trim() || fallbackTopic;
+    const displayName = rawTopic || 'Chủ đề chung';
+    const key = foldVietnamese(displayName);
+    const existingGroup = groups.get(key);
+    if (existingGroup) {
+      existingGroup.rows.push(row);
+    } else {
+      groups.set(key, { displayName, rows: [row] });
+    }
+  }
+
+  let workingSets = sets.map((s) => ({ ...s, words: [...s.words] }));
+  const summary: TopicImportSummaryItem[] = [];
+  let totalAdded = 0;
+  let totalSkipped = 0;
+  let primarySetId = '';
+  let seq = 0;
+
+  for (const { displayName, rows: groupRows } of groups.values()) {
+    seq += 1;
+    const match = findVocabSetByTopicName(workingSets, displayName);
+    if (match) {
+      const built = buildVocabWordsFromRows(groupRows, match.id, match.words);
+      workingSets = workingSets.map((s) =>
+        s.id === match.id ? { ...s, words: [...s.words, ...built.words] } : s,
+      );
+      totalAdded += built.words.length;
+      totalSkipped += built.skippedDuplicates;
+      if (!primarySetId) primarySetId = match.id;
+      summary.push({
+        setId: match.id,
+        topicName: match.title,
+        added: built.words.length,
+        skipped: built.skippedDuplicates,
+        created: false,
+      });
+    } else {
+      const newSetId = `vs-xls-${Date.now()}-${seq}-${Math.floor(Math.random() * 1000)}`;
+      const built = buildVocabWordsFromRows(groupRows, newSetId, []);
+      if (built.words.length > 0) {
+        const newSet: VocabSet = {
+          id: newSetId,
+          title: displayName,
+          topic: displayName,
+          partName: `Chủ đề ${workingSets.length + 1}`,
+          hue: TOPIC_HUES[workingSets.length % TOPIC_HUES.length],
+          sortOrder: workingSets.length + 1,
+          words: built.words,
+        };
+        workingSets = [...workingSets, newSet];
+        totalAdded += built.words.length;
+        totalSkipped += built.skippedDuplicates;
+        if (!primarySetId) primarySetId = newSetId;
+        summary.push({
+          setId: newSetId,
+          topicName: displayName,
+          added: built.words.length,
+          skipped: built.skippedDuplicates,
+          created: true,
+        });
+      } else {
+        totalSkipped += built.skippedDuplicates;
+      }
+    }
+  }
+
+  return {
+    vocabSets: reindexVocabSets(workingSets),
+    summary,
+    totalAdded,
+    totalSkipped,
+    primarySetId,
+  };
+}
+
+/** Merge 2+ selected vocab topics (plus any existing topic matching targetTopicName) into 1 single shared topic */
+export function mergeVocabSetsIntoTopic(
+  sets: VocabSet[],
+  sourceSetIds: string[],
+  targetTopicName: string,
+): {
+  vocabSets: VocabSet[];
+  mergedSetId: string;
+  mergedTopicName: string;
+  totalWords: number;
+  removedDuplicates: number;
+  mergedCount: number;
+} {
+  const cleanTarget = targetTopicName.trim();
+  const idSet = new Set(sourceSetIds);
+  if (!cleanTarget || idSet.size === 0) {
+    return {
+      vocabSets: sets,
+      mergedSetId: '',
+      mergedTopicName: cleanTarget,
+      totalWords: 0,
+      removedDuplicates: 0,
+      mergedCount: 0,
+    };
+  }
+
+  // Also absorb any existing topic that already has the same normalized target name so no split copies remain
+  const sameNameExisting = findVocabSetByTopicName(sets, cleanTarget);
+  if (sameNameExisting) {
+    idSet.add(sameNameExisting.id);
+  }
+
+  const participating = sets.filter((s) => idSet.has(s.id));
+  if (participating.length === 0) {
+    return {
+      vocabSets: sets,
+      mergedSetId: '',
+      mergedTopicName: cleanTarget,
+      totalWords: 0,
+      removedDuplicates: 0,
+      mergedCount: 0,
+    };
+  }
+
+  const primary = sameNameExisting || participating[0];
+  const mergedSetId = primary.id;
+  const seenWordKeys = new Set<string>();
+  const combinedWords: VocabWord[] = [];
+  let removedDuplicates = 0;
+
+  for (const s of participating) {
+    for (const w of s.words) {
+      const key = w.word.trim().toLowerCase();
+      if (!key || seenWordKeys.has(key)) {
+        removedDuplicates += 1;
+        continue;
+      }
+      seenWordKeys.add(key);
+      combinedWords.push({
+        ...w,
+        setId: mergedSetId,
+      });
+    }
+  }
+
+  const mergedSet: VocabSet = {
+    ...primary,
+    title: cleanTarget,
+    topic: cleanTarget,
+    words: combinedWords,
+  };
+
+  let inserted = false;
+  const nextSets: VocabSet[] = [];
+  for (const s of sets) {
+    if (s.id === mergedSetId) {
+      nextSets.push(mergedSet);
+      inserted = true;
+    } else if (!idSet.has(s.id)) {
+      nextSets.push(s);
+    }
+  }
+  if (!inserted) nextSets.push(mergedSet);
+
+  return {
+    vocabSets: reindexVocabSets(nextSets),
+    mergedSetId,
+    mergedTopicName: cleanTarget,
+    totalWords: combinedWords.length,
+    removedDuplicates,
+    mergedCount: participating.length,
+  };
+}
+
+/** Move a single word cleanly from one topic to another (auto-merging into target topic or creating it) */
+export function moveVocabWordToTopic(
+  sets: VocabSet[],
+  fromSetId: string,
+  wordId: string,
+  targetTopicName: string,
+): {
+  vocabSets: VocabSet[];
+  targetSetId: string;
+  targetTopicName: string;
+  moved: boolean;
+  duplicateInTarget: boolean;
+} {
+  const cleanTarget = targetTopicName.trim();
+  const fromSet = sets.find((s) => s.id === fromSetId);
+  const movingWord = fromSet?.words.find((w) => w.id === wordId);
+  if (!cleanTarget || !fromSet || !movingWord) {
+    return {
+      vocabSets: sets,
+      targetSetId: '',
+      targetTopicName: cleanTarget,
+      moved: false,
+      duplicateInTarget: false,
+    };
+  }
+
+  const ensured = ensureVocabTopicSet(sets, cleanTarget);
+  if (ensured.setId === fromSetId) {
+    return {
+      vocabSets: sets,
+      targetSetId: fromSetId,
+      targetTopicName: fromSet.title,
+      moved: false,
+      duplicateInTarget: false,
+    };
+  }
+
+  const targetSet = ensured.vocabSets.find((s) => s.id === ensured.setId)!;
+  const wordKey = movingWord.word.trim().toLowerCase();
+  const existsInTarget = targetSet.words.some((w) => w.word.trim().toLowerCase() === wordKey);
+  if (existsInTarget) {
+    return {
+      vocabSets: sets,
+      targetSetId: targetSet.id,
+      targetTopicName: targetSet.title,
+      moved: false,
+      duplicateInTarget: true,
+    };
+  }
+
+  const nextSets = ensured.vocabSets.map((s) => {
+    if (s.id === fromSetId) {
+      return { ...s, words: s.words.filter((w) => w.id !== wordId) };
+    }
+    if (s.id === targetSet.id) {
+      return { ...s, words: [...s.words, { ...movingWord, setId: targetSet.id }] };
+    }
+    return s;
+  });
+
+  return {
+    vocabSets: reindexVocabSets(nextSets),
+    targetSetId: targetSet.id,
+    targetTopicName: targetSet.title,
+    moved: true,
+    duplicateInTarget: false,
+  };
+}
+
+/** Rename a topic; if the new name matches another existing topic, automatically merges them together */
+export function renameVocabSetTopic(
+  sets: VocabSet[],
+  setId: string,
+  newTopicName: string,
+): {
+  vocabSets: VocabSet[];
+  targetSetId: string;
+  mergedIntoExisting: boolean;
+  totalWords: number;
+} {
+  const cleanName = newTopicName.trim();
+  const current = sets.find((s) => s.id === setId);
+  if (!cleanName || !current) {
+    return { vocabSets: sets, targetSetId: setId, mergedIntoExisting: false, totalWords: current?.words.length || 0 };
+  }
+
+  const conflict = sets.find(
+    (s) => s.id !== setId && foldVietnamese(s.title) === foldVietnamese(cleanName),
+  );
+  if (conflict) {
+    const merged = mergeVocabSetsIntoTopic(sets, [conflict.id, setId], cleanName);
+    return {
+      vocabSets: merged.vocabSets,
+      targetSetId: merged.mergedSetId,
+      mergedIntoExisting: true,
+      totalWords: merged.totalWords,
+    };
+  }
+
+  const nextSets = sets.map((s) =>
+    s.id === setId ? { ...s, title: cleanName, topic: cleanName } : s,
+  );
+  return {
+    vocabSets: nextSets,
+    targetSetId: setId,
+    mergedIntoExisting: false,
+    totalWords: current.words.length,
+  };
+}
+
+/** Delete 1 or more vocab topics (along with all words inside them) and re-index sortOrder */
+export function removeVocabSetsByIds(
+  sets: VocabSet[],
+  setIds: string[],
+): {
+  vocabSets: VocabSet[];
+  removedSets: VocabSet[];
+  removedWordsCount: number;
+} {
+  const idSet = new Set(setIds);
+  if (idSet.size === 0) {
+    return { vocabSets: sets, removedSets: [], removedWordsCount: 0 };
+  }
+  const removedSets = sets.filter((s) => idSet.has(s.id));
+  const removedWordsCount = removedSets.reduce((sum, s) => sum + s.words.length, 0);
+  const remaining = sets.filter((s) => !idSet.has(s.id));
+  return {
+    vocabSets: reindexVocabSets(remaining),
+    removedSets,
+    removedWordsCount,
+  };
+}
+
+/** Clear all words inside a single vocab topic while keeping the topic shell intact */
+export function clearVocabWordsInSet(
+  sets: VocabSet[],
+  setId: string,
+): {
+  vocabSets: VocabSet[];
+  clearedCount: number;
+  topicName: string;
+} {
+  const target = sets.find((s) => s.id === setId);
+  if (!target) {
+    return { vocabSets: sets, clearedCount: 0, topicName: '' };
+  }
+  const clearedCount = target.words.length;
+  const nextSets = sets.map((s) => (s.id === setId ? { ...s, words: [] } : s));
+  return {
+    vocabSets: nextSets,
+    clearedCount,
+    topicName: target.title,
+  };
+}
+
+/** Remove multiple checked words inside a single vocab topic */
+export function removeVocabWordsByIds(
+  sets: VocabSet[],
+  setId: string,
+  wordIds: string[],
+): {
+  vocabSets: VocabSet[];
+  removedCount: number;
+} {
+  const idSet = new Set(wordIds);
+  const target = sets.find((s) => s.id === setId);
+  if (!target || idSet.size === 0) {
+    return { vocabSets: sets, removedCount: 0 };
+  }
+  const kept = target.words.filter((w) => !idSet.has(w.id));
+  const removedCount = target.words.length - kept.length;
+  const nextSets = sets.map((s) => (s.id === setId ? { ...s, words: kept } : s));
+  return {
+    vocabSets: nextSets,
+    removedCount,
+  };
+}
+
+/** Edit an existing vocab word inside a topic, guarding against duplicates and recomputing syllables */
+export function updateVocabWordInSet(
+  sets: VocabSet[],
+  setId: string,
+  wordId: string,
+  patch: {
+    word: string;
+    ipa?: string;
+    meaning: string;
+    example?: string;
+    tip?: string;
+  },
+): {
+  vocabSets: VocabSet[];
+  updated: boolean;
+  duplicateWord: boolean;
+  updatedWord?: VocabWord;
+} {
+  const cleanWord = patch.word.trim().replace(/\s+/g, ' ');
+  const cleanMeaning = patch.meaning.trim();
+  const targetSet = sets.find((s) => s.id === setId);
+  const existingWord = targetSet?.words.find((w) => w.id === wordId);
+  if (!cleanWord || !cleanMeaning || !targetSet || !existingWord) {
+    return { vocabSets: sets, updated: false, duplicateWord: false };
+  }
+
+  const dup = targetSet.words.some(
+    (w) => w.id !== wordId && w.word.trim().toLowerCase() === cleanWord.toLowerCase(),
+  );
+  if (dup) {
+    return { vocabSets: sets, updated: false, duplicateWord: true };
+  }
+
+  const wordChanged = existingWord.word.trim().toLowerCase() !== cleanWord.toLowerCase();
+  const updatedWord: VocabWord = {
+    ...existingWord,
+    word: cleanWord,
+    ipa: patch.ipa?.trim() || `/${cleanWord.toLowerCase()}/`,
+    syllables: wordChanged ? buildSyllablesForWord(cleanWord) : existingWord.syllables,
+    meaning: cleanMeaning,
+    example: patch.example?.trim() || `Students practice the word "${cleanWord}" in class.`,
+    tip: patch.tip?.trim() || undefined,
+  };
+
+  const nextSets = sets.map((s) =>
+    s.id === setId
+      ? {
+          ...s,
+          words: s.words.map((w) => (w.id === wordId ? updatedWord : w)),
+        }
+      : s,
+  );
+
+  return {
+    vocabSets: nextSets,
+    updated: true,
+    duplicateWord: false,
+    updatedWord,
+  };
+}
+
 function sanitizeExcelCell(value: string): string {
   const str = String(value ?? '');
   return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
 }
 
-/** Generate a clean, ready-to-fill Excel (.xlsx) template for importing vocabulary */
+/** Generate a clean, ready-to-fill Excel (.xlsx) template for importing vocabulary grouped by Chủ đề */
 export function buildSampleVocabExcelBytes(): Uint8Array {
   const rows = [
-    ['Từ tiếng Anh', 'Phiên âm IPA', 'Nghĩa tiếng Việt', 'Câu ví dụ', 'Ghi chú'],
+    ['Chủ đề', 'Từ tiếng Anh', 'Phiên âm IPA', 'Nghĩa tiếng Việt', 'Câu ví dụ', 'Ghi chú'],
     [
+      'Unit 3: Environment',
       'sustainable',
       '/səˈsteɪ.nə.bəl/',
       'bền vững, thân thiện môi trường',
@@ -280,6 +885,15 @@ export function buildSampleVocabExcelBytes(): Uint8Array {
       'Tính từ · trọng âm âm tiết 2',
     ],
     [
+      'Unit 3: Environment',
+      'resilient',
+      '/rɪˈzɪl.jənt/',
+      'kiên cường, nhanh hồi phục',
+      'Resilient ecosystems recover quickly after storms.',
+      'Tính từ · trọng âm âm tiết 2',
+    ],
+    [
+      'Unit 4: Technology & Teamwork',
       'collaborate',
       '/kəˈlæb.ə.reɪt/',
       'hợp tác, làm việc nhóm',
@@ -287,32 +901,28 @@ export function buildSampleVocabExcelBytes(): Uint8Array {
       'Động từ · collaborate with sb',
     ],
     [
+      'Unit 4: Technology & Teamwork',
       'breakthrough',
       '/ˈbreɪk.θruː/',
       'bước đột phá',
       'Scientists made a major breakthrough in green technology.',
       'Danh từ · ghép từ break + through',
     ],
-    [
-      'resilient',
-      '/rɪˈzɪl.jənt/',
-      'kiên cường, nhanh hồi phục',
-      'Resilient learners treat mistakes as stepping stones.',
-      'Tính từ · trọng âm âm tiết 2',
-    ],
   ];
   const ws = XLSX.utils.aoa_to_sheet(rows);
-  ws['!cols'] = [{ wch: 18 }, { wch: 20 }, { wch: 30 }, { wch: 46 }, { wch: 28 }];
+  ws['!cols'] = [{ wch: 28 }, { wch: 18 }, { wch: 20 }, { wch: 30 }, { wch: 46 }, { wch: 28 }];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'MauTuVung');
-  return XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as Uint8Array;
+  const raw = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer | Uint8Array;
+  return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
 }
 
-/** Export an existing vocab set to Excel (.xlsx) for easy offline editing */
+/** Export an existing vocab topic set to Excel (.xlsx) with its Chủ đề column */
 export function buildVocabSetExcelBytes(set: VocabSet): Uint8Array {
   const rows = [
-    ['Từ tiếng Anh', 'Phiên âm IPA', 'Nghĩa tiếng Việt', 'Câu ví dụ', 'Ghi chú'],
+    ['Chủ đề', 'Từ tiếng Anh', 'Phiên âm IPA', 'Nghĩa tiếng Việt', 'Câu ví dụ', 'Ghi chú'],
     ...set.words.map((w) => [
+      sanitizeExcelCell(set.title),
       sanitizeExcelCell(w.word),
       sanitizeExcelCell(w.ipa),
       sanitizeExcelCell(w.meaning),
@@ -321,8 +931,9 @@ export function buildVocabSetExcelBytes(set: VocabSet): Uint8Array {
     ]),
   ];
   const ws = XLSX.utils.aoa_to_sheet(rows);
-  ws['!cols'] = [{ wch: 18 }, { wch: 20 }, { wch: 30 }, { wch: 46 }, { wch: 28 }];
+  ws['!cols'] = [{ wch: 28 }, { wch: 18 }, { wch: 20 }, { wch: 30 }, { wch: 46 }, { wch: 28 }];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'TuVung');
-  return XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as Uint8Array;
+  const raw = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer | Uint8Array;
+  return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
 }

@@ -3,6 +3,7 @@ import { Clock, Flame, Play, RotateCcw, Trophy, Users } from 'lucide-react';
 import type { AppState, QuestionBankItem } from '../types';
 import { SKILL_SHORT_LABELS } from '../lib/engine';
 import { sfx } from '../lib/audio';
+import { QuestionContentBlock } from './QuestionContentBlock';
 
 interface ClassArenaViewProps {
   state: AppState;
@@ -305,11 +306,7 @@ export function ClassArenaView({ state, onFinishArena }: ClassArenaViewProps) {
 
           {currentQuestion && (
             <>
-              <div className="mt-6 rounded-xl bg-slate-50 p-6 text-center dark:bg-slate-900/70">
-                <h2 className="text-lg font-extrabold leading-relaxed text-slate-900 sm:text-xl dark:text-white">
-                  {currentQuestion.prompt}
-                </h2>
-              </div>
+              <QuestionContentBlock question={currentQuestion} variant="arena" className="mt-6" />
 
               <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {(['A', 'B', 'C', 'D'] as const).map((letter) => {
