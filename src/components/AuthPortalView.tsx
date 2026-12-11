@@ -106,6 +106,7 @@ export function AuthPortalView({
           name: cloudMatch.pass.studentName,
           username: cloudMatch.pass.username,
           classId: cloudMatch.pass.classId,
+          bundleId: cloudMatch.pass.bundleId,
           loggedInAt: Date.now(),
         });
         return;

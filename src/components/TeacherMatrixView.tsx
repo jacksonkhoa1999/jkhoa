@@ -5,13 +5,19 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
+  Clock,
+  Coins,
+  FileText,
   Filter,
   GraduationCap,
   Plus,
   Send,
   Shuffle,
+  Sparkles,
   Square,
   Trash2,
+  Users,
 } from 'lucide-react';
 import type {
   AppState,
@@ -39,14 +45,28 @@ import {
   MATRIX_ANY_SELECTED_TOPIC,
   type MatrixShortageDetail,
 } from '../lib/engine';
+import {
+  ALL_CLASSES_ID,
+  buildPublishedAssignment,
+  getAssignmentRewardPotential,
+  getAssignmentTargetClassLabel,
+  resolvePublishClassId,
+} from '../lib/assignments';
 import { sfx } from '../lib/audio';
 import { QuestionContentBlock } from './QuestionContentBlock';
+
+const MODE_LABELS: Record<AssignmentMode, string> = {
+  exam: 'Kiểm tra tính giờ',
+  practice: 'Ôn luyện tự do',
+  homework: 'Bài về nhà',
+};
 
 interface TeacherMatrixViewProps {
   state: AppState;
   presetTopic: string | null;
   onClearPreset: () => void;
   onPublishAssignment: (asg: Assignment) => void;
+  onDeleteAssignment?: (assignmentId: string) => void;
 }
 
 export function TeacherMatrixView({
@@ -54,6 +74,7 @@ export function TeacherMatrixView({
   presetTopic,
   onClearPreset,
   onPublishAssignment,
+  onDeleteAssignment,
 }: TeacherMatrixViewProps) {
   // Grade level classification filter ('all' | 'Khối 10' | 'Khối 11' | 'Khối 12')
   const [gradeFilter, setGradeFilter] = useState<string>('all');
@@ -141,9 +162,17 @@ export function TeacherMatrixView({
   );
 
   const [title, setTitle] = useState('Đề kiểm tra tổng hợp từ Ma trận thông minh');
-  const [classId, setClassId] = useState(state.classes[0]?.id || 'cls-10a1');
+  const [classId, setClassId] = useState<string>(ALL_CLASSES_ID);
   const [mode, setMode] = useState<AssignmentMode>('exam');
   const [duration, setDuration] = useState(15);
+  const [rewardXp, setRewardXp] = useState(60);
+  const [rewardCoins, setRewardCoins] = useState(30);
+  const [confirmDeleteAsgId, setConfirmDeleteAsgId] = useState<string | null>(null);
+
+  const effectiveClassId = useMemo(
+    () => resolvePublishClassId(state.classes, classId),
+    [state.classes, classId],
+  );
 
   const [rows, setRows] = useState<ExamMatrixRow[]>([
     { id: 'm-1', topic: 'Grammar & Tenses', level: 'nb', type: 'mcq', count: 2, pointsPerQuestion: 1 },
@@ -270,6 +299,8 @@ export function TeacherMatrixView({
 
   const handleUpdateRow = (id: string, patch: Partial<ExamMatrixRow>) => {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+    setPreview(null);
+    setPublishedNotice('');
   };
 
   const handleAddRow = () => {
@@ -288,6 +319,8 @@ export function TeacherMatrixView({
         pointsPerQuestion: 1,
       },
     ]);
+    setPreview(null);
+    setPublishedNotice('');
   };
 
   const handleGenerate = () => {
@@ -303,7 +336,7 @@ export function TeacherMatrixView({
 
   const handlePublish = () => {
     const generatedRes =
-      preview !== null
+      preview !== null && preview.length > 0
         ? { questions: preview, shortages }
         : generateExamFromMatrix(state.questionBank, rows, Math.random, {
             gradeLevel: gradeFilter,
@@ -320,23 +353,23 @@ export function TeacherMatrixView({
       validSelectedTopics.length > 0
         ? `Chủ đề: ${validSelectedTopics.map(getTopicDisplayLabel).join(', ')}. `
         : '';
-    const targetCls = state.classes.find((c) => c.id === classId)?.name || classId;
-    const newAssignment: Assignment = {
-      id: `asg-${Date.now()}`,
-      classId,
-      title: title.trim() || 'Đề kiểm tra mới',
-      instructions: `${gradeNote}${topicNote}Đề được trộn chặt chẽ từ Ngân hàng câu hỏi theo khối lớp và các chủ đề đã tích chọn (tự động đảo đáp án A/B/C/D).`,
+    const targetClsLabel = getAssignmentTargetClassLabel(effectiveClassId, state.classes);
+    const newAssignment = buildPublishedAssignment({
+      title,
+      requestedClassId: effectiveClassId,
+      classes: state.classes,
       mode,
       durationMinutes: Math.max(5, duration),
-      dueDateLabel: 'Mới phát hành hôm nay',
+      instructions: `${gradeNote}${topicNote}Đề được trộn chặt chẽ từ Ngân hàng câu hỏi theo khối lớp và các chủ đề đã tích chọn (tự động đảo đáp án A/B/C/D).`,
       questions: generatedRes.questions,
-      createdAt: Date.now(),
-    };
+      rewardXp,
+      rewardCoins,
+    });
     sfx.complete();
     onPublishAssignment(newAssignment);
-    setPreview(generatedRes.questions);
+    setPreview(newAssignment.questions);
     setPublishedNotice(
-      `Đã phát hành "${newAssignment.title}" (${generatedRes.questions.length} câu đúng nguồn đã chọn) tới lớp ${targetCls}!`,
+      `Đã phát hành "${newAssignment.title}" (${newAssignment.questions.length} câu hỏi · thưởng tối đa +${newAssignment.rewardXp} XP & +${newAssignment.rewardCoins} xu Vườn Linh Thú) cho ${targetClsLabel}!`,
     );
   };
 
@@ -560,10 +593,14 @@ export function TeacherMatrixView({
         {/* Assignment Metadata */}
         <div className="mt-5 grid grid-cols-1 gap-3 md:grid-cols-12">
           <div className="md:col-span-5">
-            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
+            <label
+              htmlFor="matrix-exam-title"
+              className="block text-xs font-semibold text-slate-500 dark:text-slate-400"
+            >
               Tên đề thi / bài tập
             </label>
             <input
+              id="matrix-exam-title"
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
@@ -571,14 +608,21 @@ export function TeacherMatrixView({
             />
           </div>
           <div className="md:col-span-3">
-            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
+            <label
+              htmlFor="matrix-target-class"
+              className="block text-xs font-semibold text-slate-500 dark:text-slate-400"
+            >
               Giao cho lớp
             </label>
             <select
-              value={classId}
+              id="matrix-target-class"
+              value={effectiveClassId}
               onChange={(e) => setClassId(e.target.value)}
               className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
             >
+              <option value={ALL_CLASSES_ID}>
+                Tất cả các lớp ({state.classes.length} lớp)
+              </option>
               {state.classes.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
@@ -587,10 +631,14 @@ export function TeacherMatrixView({
             </select>
           </div>
           <div className="md:col-span-2">
-            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
+            <label
+              htmlFor="matrix-exam-mode"
+              className="block text-xs font-semibold text-slate-500 dark:text-slate-400"
+            >
               Chế độ
             </label>
             <select
+              id="matrix-exam-mode"
               value={mode}
               onChange={(e) => setMode(e.target.value as AssignmentMode)}
               className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
@@ -601,16 +649,58 @@ export function TeacherMatrixView({
             </select>
           </div>
           <div className="md:col-span-2">
-            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
+            <label
+              htmlFor="matrix-exam-duration"
+              className="block text-xs font-semibold text-slate-500 dark:text-slate-400"
+            >
               Thời gian (phút)
             </label>
             <input
+              id="matrix-exam-duration"
               type="number"
               min={5}
               max={90}
               value={duration}
               onChange={(e) => setDuration(Number(e.target.value) || 15)}
               className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono-num text-sm font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            />
+          </div>
+          <div className="md:col-span-6">
+            <label
+              htmlFor="matrix-reward-xp"
+              className="flex items-center gap-1 text-xs font-semibold text-slate-500 dark:text-slate-400"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-blue-500" />
+              Thưởng tối đa XP (Vườn Linh Thú & Lò ấp trứng)
+            </label>
+            <input
+              id="matrix-reward-xp"
+              type="number"
+              min={15}
+              max={500}
+              step={5}
+              value={rewardXp}
+              onChange={(e) => setRewardXp(Math.max(15, Number(e.target.value) || 60))}
+              className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono-num text-sm font-bold text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-blue-300"
+            />
+          </div>
+          <div className="md:col-span-6">
+            <label
+              htmlFor="matrix-reward-coins"
+              className="flex items-center gap-1 text-xs font-semibold text-slate-500 dark:text-slate-400"
+            >
+              <Coins className="h-3.5 w-3.5 text-amber-500" />
+              Thưởng tối đa Xu (Cửa hàng Vườn Linh Thú)
+            </label>
+            <input
+              id="matrix-reward-coins"
+              type="number"
+              min={10}
+              max={300}
+              step={5}
+              value={rewardCoins}
+              onChange={(e) => setRewardCoins(Math.max(10, Number(e.target.value) || 30))}
+              className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono-num text-sm font-bold text-amber-700 dark:border-slate-700 dark:bg-slate-900 dark:text-amber-300"
             />
           </div>
         </div>
@@ -731,7 +821,11 @@ export function TeacherMatrixView({
                       <button
                         type="button"
                         disabled={rows.length <= 1}
-                        onClick={() => setRows((prev) => prev.filter((r) => r.id !== row.id))}
+                        onClick={() => {
+                          setRows((prev) => prev.filter((r) => r.id !== row.id));
+                          setPreview(null);
+                          setPublishedNotice('');
+                        }}
                         className="rounded-lg p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30"
                         aria-label="Xóa dòng ma trận"
                       >
@@ -854,6 +948,128 @@ export function TeacherMatrixView({
           )}
         </section>
       )}
+
+      {/* Published Assignments Management List */}
+      <section
+        aria-label="Danh sách bài kiểm tra đã phát hành"
+        className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#161B22]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+              <ClipboardList className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                Bài kiểm tra đã phát hành cho học sinh ({state.assignments.length})
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Mọi đề thi hiển thị dưới đây đều đang mở cho học sinh đúng lớp vào làm bài trực tiếp.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {state.assignments.length === 0 ? (
+          <p className="py-8 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
+            Chưa có bài kiểm tra nào được phát hành. Hãy chọn chủ đề nguồn ở trên và bấm &ldquo;Phát hành cho lớp&rdquo;.
+          </p>
+        ) : (
+          <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+            {[...state.assignments]
+              .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+              .map((asg) => {
+                const subCount = state.submissions.filter((s) => s.assignmentId === asg.id).length;
+                const targetLabel = getAssignmentTargetClassLabel(asg.classId, state.classes);
+                const rewardPot = getAssignmentRewardPotential(asg);
+                const totalPts =
+                  Math.round(
+                    asg.questions.reduce((sum, q) => sum + q.pointsPerQuestion, 0) * 100,
+                  ) / 100;
+                const isConfirming = confirmDeleteAsgId === asg.id;
+
+                return (
+                  <div
+                    key={asg.id}
+                    className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                        <span className="rounded-md bg-blue-50 px-2 py-0.5 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                          {MODE_LABELS[asg.mode]}
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                          <Users className="h-3 w-3" />
+                          {targetLabel}
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="font-semibold text-slate-500 dark:text-slate-400">
+                          {asg.dueDateLabel}
+                        </span>
+                      </div>
+                      <h3 className="mt-1.5 text-sm font-extrabold text-slate-900 dark:text-white">
+                        {asg.title}
+                      </h3>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        <span className="inline-flex items-center gap-1">
+                          <FileText className="h-3.5 w-3.5" />
+                          <span className="font-mono-num">{asg.questions.length}</span> câu
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3.5 w-3.5" />
+                          <span className="font-mono-num">{asg.durationMinutes}</span> phút
+                        </span>
+                        <span className="font-mono-num">Thang {totalPts} điểm</span>
+                        <span className="font-mono-num inline-flex items-center gap-1 font-bold text-amber-600 dark:text-amber-400">
+                          <Sparkles className="h-3.5 w-3.5 text-blue-500" />+{rewardPot.maxXp} XP · +{rewardPot.maxCoins} xu
+                        </span>
+                        <span className="font-mono-num text-blue-600 dark:text-blue-400">
+                          {subCount} lượt học sinh đã nộp
+                        </span>
+                      </div>
+                    </div>
+
+                    {onDeleteAssignment && (
+                      <div className="shrink-0">
+                        {isConfirming ? (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteAssignment(asg.id);
+                                setConfirmDeleteAsgId(null);
+                              }}
+                              className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
+                            >
+                              Xác nhận xóa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteAsgId(null)}
+                              className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                            >
+                              Hủy
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteAsgId(asg.id)}
+                            aria-label={`Xóa bài kiểm tra ${asg.title}`}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-rose-800 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Xóa đề
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

@@ -3,7 +3,10 @@ import {
   ArrowRight,
   Bell,
   CheckCircle2,
+  ClipboardCheck,
+  Clock,
   Coins,
+  FileText,
   Flame,
   Gift,
   HeartPulse,
@@ -16,13 +19,20 @@ import {
 import type { AppState, MistakeRecord, StudentTab } from '../types';
 import { COMPANION_CATALOG } from '../data/seed';
 import { computeSkillRadar, getCompanionStats, SKILL_SHORT_LABELS } from '../lib/engine';
+import {
+  getAssignmentRewardPotential,
+  getPendingStudentAssignments,
+  getStudentVisibleAssignments,
+} from '../lib/assignments';
 import { sfx } from '../lib/audio';
 import { CompanionSvg } from './CompanionSvg';
 import { SkillRadar } from './SkillRadar';
 
 interface StudentTodayViewProps {
   state: AppState;
+  activeStudentId?: string;
   onNavigate: (tab: StudentTab) => void;
+  onStartAssignment?: (assignmentId: string) => void;
   onResolveMistake: (mistakeId: string) => void;
   onClaimQuest: (questId: string) => void;
   onClaimChest: () => void;
@@ -33,7 +43,9 @@ const WEEK_DAYS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
 
 export function StudentTodayView({
   state,
+  activeStudentId,
   onNavigate,
+  onStartAssignment,
   onResolveMistake,
   onClaimQuest,
   onClaimChest,
@@ -120,6 +132,22 @@ export function StudentTodayView({
     setClinicStatus('idle');
     setClinicIndex(0);
   };
+
+  const studentId = activeStudentId || 'stu-me';
+  const visibleAssignments = useMemo(
+    () => getStudentVisibleAssignments(state.assignments, state.studentClassId),
+    [state.assignments, state.studentClassId],
+  );
+  const pendingAssignments = useMemo(
+    () =>
+      getPendingStudentAssignments(
+        state.assignments,
+        state.submissions,
+        state.studentClassId,
+        studentId,
+      ),
+    [state.assignments, state.submissions, state.studentClassId, studentId],
+  );
 
   const classAnnouncements = state.announcements.filter(
     (a) => !a.classId || a.classId === state.studentClassId,
@@ -323,6 +351,88 @@ export function StudentTodayView({
         </div>
       </section>
 
+      {/* Pending Teacher-Published Exams Callout */}
+      {pendingAssignments.length > 0 && (
+        <section
+          aria-label="Bài kiểm tra chờ làm"
+          className="rounded-2xl border border-blue-200 bg-white p-5 dark:border-blue-900/60 dark:bg-[#161B22]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white">
+                <ClipboardCheck className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                  Bài kiểm tra giáo viên giao ({pendingAssignments.length} bài chưa làm)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Bấm vào làm ngay để hệ thống chấm điểm tự động và cập nhật Bản đồ Tri thức.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('assignments')}
+              className="text-xs font-bold text-blue-600 hover:underline dark:text-blue-400"
+            >
+              Xem tất cả ({visibleAssignments.length}) →
+            </button>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+            {pendingAssignments.slice(0, 3).map((asg) => {
+              const rewardPot = getAssignmentRewardPotential(asg);
+              return (
+                <div
+                  key={asg.id}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/50"
+                >
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                      {asg.dueDateLabel}
+                    </p>
+                    <h3 className="mt-1 line-clamp-2 text-sm font-extrabold text-slate-900 dark:text-white">
+                      {asg.title}
+                    </h3>
+                    <div className="mt-2 flex flex-wrap items-center gap-3 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      <span className="inline-flex items-center gap-1">
+                        <FileText className="h-3.5 w-3.5" />
+                        <span className="font-mono-num">{asg.questions.length}</span> câu
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="h-3.5 w-3.5" />
+                        <span className="font-mono-num">{asg.durationMinutes}</span> phút
+                      </span>
+                    </div>
+                    <p className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                      <Sparkles className="h-3.5 w-3.5 text-blue-500" />
+                      Thưởng Linh thú: đến +{rewardPot.maxXp} XP · +{rewardPot.maxCoins} xu
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Vào làm bài ${asg.title}`}
+                    onClick={() => {
+                      sfx.pop();
+                      if (onStartAssignment) {
+                        onStartAssignment(asg.id);
+                      } else {
+                        onNavigate('assignments');
+                      }
+                    }}
+                    className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-blue-700"
+                  >
+                    Vào làm bài
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Signature Row: 5-Axis Knowledge Radar + Mistake Clinic ("Trạm Cấp Cứu Lỗi Sai") */}
       <section className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* 5-Axis Radar */}
@@ -468,7 +578,7 @@ export function StudentTodayView({
               onClick={() => onNavigate('assignments')}
               className="text-slate-700 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400"
             >
-              Bài kiểm tra ({state.assignments.filter((a) => a.classId === state.studentClassId).length}) →
+              Bài kiểm tra ({visibleAssignments.length}) →
             </button>
             <button
               type="button"
@@ -476,6 +586,13 @@ export function StudentTodayView({
               className="text-slate-700 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400"
             >
               Đấu trường tốc độ →
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('games')}
+              className="text-blue-600 hover:underline dark:text-blue-400"
+            >
+              Games: Thủ Thành Tri Thức →
             </button>
             <button
               type="button"

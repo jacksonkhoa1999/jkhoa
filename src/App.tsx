@@ -8,6 +8,7 @@ import {
   Database,
   Flame,
   FolderKanban,
+  Gamepad2,
   GraduationCap,
   Home,
   LayoutGrid,
@@ -61,12 +62,15 @@ import {
   updateVocabBox,
 } from './lib/engine';
 import { resetStudentProgressState } from './lib/progressReset';
+import { calculateExamReward, getPendingStudentAssignments } from './lib/assignments';
 import { isSoundEnabled, setSoundEnabled, sfx } from './lib/audio';
 import { auth, signInTeacherWithGoogle } from './firebase';
 import {
+  deleteAssignmentFromCloud,
   deleteClassFromCloud,
   deleteVocabSetFromCloud,
   ensureAndLoadTeacherWorkspace,
+  fetchClassroomBundle,
   publishClassroomBundle,
   syncAssignmentToCloud,
   syncClassToCloud,
@@ -85,6 +89,7 @@ import { PronunciationLabView } from './components/PronunciationLabView';
 import { StoriesView } from './components/StoriesView';
 import { AssignmentsView } from './components/AssignmentsView';
 import { ClassArenaView } from './components/ClassArenaView';
+import { GamesHubView } from './components/GamesHubView';
 import { CompanionSanctuaryView } from './components/CompanionSanctuaryView';
 import { TeacherDashboardView } from './components/TeacherDashboardView';
 import { TeacherBankView } from './components/TeacherBankView';
@@ -105,6 +110,7 @@ const STUDENT_NAV: { id: StudentTab; label: string; shortLabel: string; icon: ty
   { id: 'stories', label: 'Truyện đọc hiểu', shortLabel: 'Truyện', icon: BookOpen },
   { id: 'assignments', label: 'Bài tập & Kiểm tra', shortLabel: 'Bài tập', icon: ClipboardCheck },
   { id: 'arena', label: 'Đấu trường lớp', shortLabel: 'Đấu trường', icon: Swords },
+  { id: 'games', label: 'Games', shortLabel: 'Games', icon: Gamepad2 },
   { id: 'companion', label: 'Vườn Linh Thú', shortLabel: 'Linh thú', icon: Sparkles },
 ];
 
@@ -148,6 +154,7 @@ export default function App() {
   const [studentTab, setStudentTab] = useState<StudentTab>('today');
   const [teacherTab, setTeacherTab] = useState<TeacherTab>('overview');
   const [matrixPresetTopic, setMatrixPresetTopic] = useState<string | null>(null);
+  const [pendingStartAssignmentId, setPendingStartAssignmentId] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(THEME_KEY) === 'dark';
@@ -254,8 +261,9 @@ export default function App() {
     const nextWeek = [...prev.weekActivity];
     if (xpDelta > 0) nextWeek[6] = true;
 
-    const nextCompanions = prev.companions.map((c) =>
-      c.isPartner ? { ...c, xp: c.xp + xpDelta } : c,
+    const hasPartner = prev.companions.some((c) => c.isPartner);
+    const nextCompanions = prev.companions.map((c, idx) =>
+      c.isPartner || (!hasPartner && idx === 0) ? { ...c, xp: c.xp + xpDelta } : c,
     );
     const partner = nextCompanions.find((c) => c.isPartner) || nextCompanions[0];
     const partnerStage = partner ? getCompanionStats(partner.xp).stage : 1;
@@ -418,11 +426,46 @@ export default function App() {
       studentClassId: studentInfo.classId,
       classes: bundle.classes.length > 0 ? bundle.classes : prev.classes,
       vocabSets: bundle.vocabSets.length > 0 ? bundle.vocabSets : prev.vocabSets,
-      assignments: bundle.assignments.length > 0 ? bundle.assignments : prev.assignments,
+      assignments: Array.isArray(bundle.assignments) ? bundle.assignments : prev.assignments,
       announcements: bundle.announcements.length > 0 ? bundle.announcements : prev.announcements,
       questionTopics: bundle.questionTopics.length > 0 ? bundle.questionTopics : prev.questionTopics,
     }));
   };
+
+  const handleRefreshStudentBundle = async () => {
+    if (!session || session.role !== 'student' || !session.bundleId) return;
+    const bundle = await fetchClassroomBundle(session.bundleId);
+    if (!bundle) return;
+    setState((prev) => ({
+      ...prev,
+      classes: bundle.classes.length > 0 ? bundle.classes : prev.classes,
+      vocabSets: bundle.vocabSets.length > 0 ? bundle.vocabSets : prev.vocabSets,
+      assignments: Array.isArray(bundle.assignments) ? bundle.assignments : prev.assignments,
+      announcements: bundle.announcements.length > 0 ? bundle.announcements : prev.announcements,
+      questionTopics: bundle.questionTopics.length > 0 ? bundle.questionTopics : prev.questionTopics,
+    }));
+  };
+
+  // Auto-refresh teacher-published exams when a cloud student opens Today or Assignments
+  useEffect(() => {
+    if (!session || session.role !== 'student' || !session.bundleId) return;
+    if (studentTab !== 'today' && studentTab !== 'assignments') return;
+    let cancelled = false;
+    void fetchClassroomBundle(session.bundleId).then((bundle) => {
+      if (cancelled || !bundle) return;
+      setState((prev) => ({
+        ...prev,
+        classes: bundle.classes.length > 0 ? bundle.classes : prev.classes,
+        vocabSets: bundle.vocabSets.length > 0 ? bundle.vocabSets : prev.vocabSets,
+        assignments: Array.isArray(bundle.assignments) ? bundle.assignments : prev.assignments,
+        announcements: bundle.announcements.length > 0 ? bundle.announcements : prev.announcements,
+        questionTopics: bundle.questionTopics.length > 0 ? bundle.questionTopics : prev.questionTopics,
+      }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.role, session?.bundleId, studentTab]);
 
   const runCloudTask = (task: () => Promise<void>) => {
     if (!cloudUser || !cloudBundleId) return;
@@ -632,7 +675,27 @@ export default function App() {
         }
       }
 
-      const nextSubmissions = [...prev.submissions, submission];
+      const targetAssignment = prev.assignments.find((a) => a.id === submission.assignmentId);
+      const computedReward = calculateExamReward(
+        targetAssignment,
+        submission.score,
+        submission.maxScore,
+      );
+      const earnedXp =
+        typeof submission.earnedXp === 'number' && submission.earnedXp > 0
+          ? submission.earnedXp
+          : computedReward.xp;
+      const earnedCoins =
+        typeof submission.earnedCoins === 'number' && submission.earnedCoins > 0
+          ? submission.earnedCoins
+          : computedReward.coins;
+      const enrichedSubmission: Submission = {
+        ...submission,
+        earnedXp,
+        earnedCoins,
+      };
+
+      const nextSubmissions = [...prev.submissions, enrichedSubmission];
       const studentSubs = nextSubmissions.filter((s) => s.studentId === submission.studentId);
       const studentAvg10 =
         studentSubs.length > 0
@@ -673,13 +736,16 @@ export default function App() {
         students: nextStudents,
         classes: nextClasses,
       };
-      const earnedXp = Math.max(15, Math.round(submission.score * 4));
-      return applyReward(updated, earnedXp, 12);
+      return applyReward(updated, earnedXp, earnedCoins, 'lesson');
     });
   };
 
   const handleFinishArena = (xp: number, coins: number) => {
     setState((prev) => applyReward(prev, xp, coins));
+  };
+
+  const handleFinishGame = (xp: number, coins: number) => {
+    setState((prev) => applyReward(prev, xp, coins, 'lesson'));
   };
 
   const handleSelectPartner = (companionId: string) => {
@@ -950,6 +1016,26 @@ export default function App() {
       runCloudTask(async () => {
         if (!cloudUser || !cloudBundleId) return;
         await syncAssignmentToCloud(cloudUser.uid, asg);
+        await publishClassroomBundle(
+          cloudUser.uid,
+          cloudBundleId,
+          cloudUser.displayName || session?.name || 'Giáo viên',
+          next,
+        );
+      });
+      return next;
+    });
+  };
+
+  const handleDeleteAssignment = (assignmentId: string) => {
+    setState((prev) => {
+      const next: AppState = {
+        ...prev,
+        assignments: prev.assignments.filter((a) => a.id !== assignmentId),
+      };
+      runCloudTask(async () => {
+        if (!cloudUser || !cloudBundleId) return;
+        await deleteAssignmentFromCloud(cloudUser.uid, assignmentId);
         await publishClassroomBundle(
           cloudUser.uid,
           cloudBundleId,
@@ -1318,6 +1404,15 @@ export default function App() {
 
   const activeRole = session.role;
   const unresolvedCount = state.mistakes.filter((m) => !m.resolved).length;
+  const pendingAssignmentsCount =
+    activeRole === 'student'
+      ? getPendingStudentAssignments(
+          state.assignments,
+          state.submissions,
+          state.studentClassId,
+          session.userId,
+        ).length
+      : 0;
   const activeNavLabel =
     activeRole === 'student'
       ? STUDENT_NAV.find((n) => n.id === studentTab)?.label
@@ -1372,6 +1467,15 @@ export default function App() {
                             }`}
                           >
                             {unresolvedCount}
+                          </span>
+                        )}
+                        {item.id === 'assignments' && pendingAssignmentsCount > 0 && (
+                          <span
+                            className={`font-mono-num text-xs font-extrabold ${
+                              active ? 'text-blue-100' : 'text-blue-600 dark:text-blue-400'
+                            }`}
+                          >
+                            {pendingAssignmentsCount}
                           </span>
                         )}
                       </button>
@@ -1517,7 +1621,12 @@ export default function App() {
                 {studentTab === 'today' && (
                   <StudentTodayView
                     state={state}
+                    activeStudentId={session.userId}
                     onNavigate={setStudentTab}
+                    onStartAssignment={(assignmentId) => {
+                      setPendingStartAssignmentId(assignmentId);
+                      setStudentTab('assignments');
+                    }}
                     onResolveMistake={handleResolveMistake}
                     onClaimQuest={handleClaimQuest}
                     onClaimChest={handleClaimChest}
@@ -1547,15 +1656,28 @@ export default function App() {
                   <AssignmentsView
                     state={state}
                     activeStudentId={session.userId}
+                    initialAssignmentId={pendingStartAssignmentId}
+                    onConsumeInitialAssignment={() => setPendingStartAssignmentId(null)}
+                    canRefreshFromCloud={Boolean(session.bundleId)}
+                    onRefreshAssignments={handleRefreshStudentBundle}
+                    onOpenCompanion={() => setStudentTab('companion')}
                     onSubmitAssignment={handleSubmitAssignment}
                   />
                 )}
                 {studentTab === 'arena' && (
                   <ClassArenaView state={state} onFinishArena={handleFinishArena} />
                 )}
+                {studentTab === 'games' && (
+                  <GamesHubView
+                    state={state}
+                    onFinishGame={handleFinishGame}
+                    onOpenCompanion={() => setStudentTab('companion')}
+                  />
+                )}
                 {studentTab === 'companion' && (
                   <CompanionSanctuaryView
                     state={state}
+                    activeStudentId={session.userId}
                     onSelectPartner={handleSelectPartner}
                     onBuyOrEquipItem={handleBuyOrEquipItem}
                     onHatchEgg={handleHatchEgg}
@@ -1613,6 +1735,7 @@ export default function App() {
                     presetTopic={matrixPresetTopic}
                     onClearPreset={() => setMatrixPresetTopic(null)}
                     onPublishAssignment={handlePublishAssignment}
+                    onDeleteAssignment={handleDeleteAssignment}
                   />
                 )}
                 {teacherTab === 'vocab_admin' && (

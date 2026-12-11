@@ -16,6 +16,7 @@ import { CompanionSvg, EggSvg } from './CompanionSvg';
 
 interface CompanionSanctuaryViewProps {
   state: AppState;
+  activeStudentId?: string;
   onSelectPartner: (companionId: string) => void;
   onBuyOrEquipItem: (item: ShopItem) => void;
   onHatchEgg: () => CompanionOwned | null;
@@ -39,6 +40,7 @@ const HABITAT_THEMES: Record<string, { label: string; bg: string }> = {
 
 export function CompanionSanctuaryView({
   state,
+  activeStudentId,
   onSelectPartner,
   onBuyOrEquipItem,
   onHatchEgg,
@@ -49,6 +51,7 @@ export function CompanionSanctuaryView({
   const [heartCount, setHeartCount] = useState(0);
   const [hatchedSpirit, setHatchedSpirit] = useState<CompanionOwned | null>(null);
 
+  const currentStudentId = activeStudentId || 'stu-me';
   const partner = state.companions.find((c) => c.isPartner) || state.companions[0];
   const stats = partner ? getCompanionStats(partner.xp) : getCompanionStats(0);
   const catalog = partner ? COMPANION_CATALOG[partner.species] : COMPANION_CATALOG.hoalan;
@@ -70,7 +73,7 @@ export function CompanionSanctuaryView({
   };
 
   const leagueList = [...state.students]
-    .map((s) => (s.id === 'stu-me' ? { ...s, weeklyXp: state.totalXp, streak: state.streakDays } : s))
+    .map((s) => (s.id === currentStudentId ? { ...s, weeklyXp: state.totalXp, streak: state.streakDays } : s))
     .sort((a, b) => b.weeklyXp - a.weeklyXp);
 
   return (
@@ -212,7 +215,7 @@ export function CompanionSanctuaryView({
                     Lò Ấp Trứng XP
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Mỗi bài học và lượt phát âm đều sưởi ấm trứng
+                    Mỗi bài kiểm tra, bài học và lượt phát âm đều cộng XP sưởi ấm trứng
                   </p>
                 </div>
                 <Sparkles className="h-4 w-4 text-amber-500" />
@@ -411,7 +414,7 @@ export function CompanionSanctuaryView({
 
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {leagueList.map((stu, idx) => {
-              const isMe = stu.id === 'stu-me';
+              const isMe = stu.id === currentStudentId;
               return (
                 <div
                   key={stu.id}

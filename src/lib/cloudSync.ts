@@ -260,6 +260,9 @@ export async function publishClassroomBundle(
       durationMinutes: Math.min(300, Math.max(1, Number(a.durationMinutes) || 15)),
       dueDateLabel: clampStr(a.dueDateLabel, 64),
       questions: a.questions.slice(0, 80),
+      rewardXp: typeof a.rewardXp === 'number' ? Math.min(500, Math.max(15, Math.round(a.rewardXp))) : undefined,
+      rewardCoins:
+        typeof a.rewardCoins === 'number' ? Math.min(300, Math.max(10, Math.round(a.rewardCoins))) : undefined,
       createdAt: Number(a.createdAt) || Date.now(),
     }),
   );
@@ -629,6 +632,17 @@ export async function syncAssignmentToCloud(uid: string, asg: Assignment): Promi
   }
 }
 
+/** Delete an assignment from teacher subcollection in Firestore */
+export async function deleteAssignmentFromCloud(uid: string, assignmentId: string): Promise<void> {
+  const id = safeDocId(assignmentId, 'asg');
+  const path = `teachers/${uid}/assignments/${id}`;
+  try {
+    await deleteDoc(doc(db, 'teachers', uid, 'assignments', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 /** Sync a full snapshot of missing local classes, students (with accessKey), vocabSets, assignments, and curriculum bundle */
 export async function syncWorkspaceSnapshotToCloud(
   uid: string,
@@ -711,26 +725,37 @@ export async function authenticateStudentFromCloud(
     return null;
   }
 
-  let bundle: ClassroomBundleData | null = null;
-  if (rawPass.bundleId && BUNDLE_ID_RE.test(rawPass.bundleId)) {
-    try {
-      const bundleSnap = await getDoc(doc(db, 'classroomBundles', rawPass.bundleId));
-      if (bundleSnap.exists()) {
-        const b = bundleSnap.data() as ClassroomBundleData;
-        bundle = {
-          ownerId: b.ownerId,
-          teacherName: b.teacherName,
-          classes: Array.isArray(b.classes) ? b.classes : [],
-          vocabSets: Array.isArray(b.vocabSets) ? b.vocabSets : [],
-          assignments: Array.isArray(b.assignments) ? b.assignments : [],
-          announcements: Array.isArray(b.announcements) ? b.announcements : [],
-          questionTopics: Array.isArray(b.questionTopics) ? b.questionTopics : [],
-        };
-      }
-    } catch (error) {
-      console.warn('Could not load classroom bundle:', error);
-    }
-  }
+  const bundle = rawPass.bundleId ? await fetchClassroomBundle(rawPass.bundleId) : null;
 
   return { pass: rawPass, bundle };
+}
+
+/**
+ * Fetch the latest teacher curriculum bundle (classes, vocabSets, assignments, announcements)
+ * so logged-in students can immediately receive newly published exams without logging out.
+ */
+export async function fetchClassroomBundle(
+  bundleId: string,
+): Promise<ClassroomBundleData | null> {
+  if (!bundleId || !BUNDLE_ID_RE.test(bundleId)) return null;
+  try {
+    const bundleSnap = await Promise.race([
+      getDoc(doc(db, 'classroomBundles', bundleId)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+    ]);
+    if (!bundleSnap || !bundleSnap.exists()) return null;
+    const b = bundleSnap.data() as ClassroomBundleData;
+    return {
+      ownerId: b.ownerId,
+      teacherName: b.teacherName,
+      classes: Array.isArray(b.classes) ? b.classes : [],
+      vocabSets: Array.isArray(b.vocabSets) ? b.vocabSets : [],
+      assignments: Array.isArray(b.assignments) ? b.assignments : [],
+      announcements: Array.isArray(b.announcements) ? b.announcements : [],
+      questionTopics: Array.isArray(b.questionTopics) ? b.questionTopics : [],
+    };
+  } catch (error) {
+    console.warn('Could not load classroom bundle:', error);
+    return null;
+  }
 }

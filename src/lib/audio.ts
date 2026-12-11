@@ -49,6 +49,13 @@ export const sfx = {
   pop: () => playTones([660], 0.09),
   complete: () => playTones([523.25, 659.25, 783.99, 1046.5], 0.26),
   hatch: () => playTones([440, 554.37, 659.25, 880, 1174.66], 0.28),
+  arrow: () => playTones([920, 640], 0.07, 'triangle'),
+  frost: () => playTones([1046.5, 1318.5], 0.09, 'sine'),
+  cannon: () => playTones([150, 95], 0.16, 'sawtooth'),
+  build: () => playTones([440, 554.37, 659.25], 0.14, 'triangle'),
+  enemyKo: () => playTones([392, 523.25], 0.09, 'sine'),
+  citadelHit: () => playTones([180, 125], 0.24, 'sawtooth'),
+  waveClear: () => playTones([523.25, 659.25, 783.99], 0.2, 'triangle'),
 };
 
 export function speakEnglish(text: string, slow = false): boolean {

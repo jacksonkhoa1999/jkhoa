@@ -13,6 +13,7 @@ export type StudentTab =
   | 'stories'
   | 'assignments'
   | 'arena'
+  | 'games'
   | 'companion';
 
 export type TeacherTab =
@@ -64,6 +65,7 @@ export interface AuthSession {
   name: string;
   username: string;
   classId?: string;
+  bundleId?: string;
   loggedInAt: number;
 }
 
@@ -117,6 +119,8 @@ export interface Assignment {
   durationMinutes: number;
   dueDateLabel: string;
   questions: GeneratedExamQuestion[];
+  rewardXp?: number;
+  rewardCoins?: number;
   createdAt: number;
 }
 
@@ -143,6 +147,8 @@ export interface Submission {
   submittedAt: number;
   score: number;
   maxScore: number;
+  earnedXp?: number;
+  earnedCoins?: number;
   answers: StudentAnswerMap;
   details: QuestionGradeDetail[];
   teacherComment?: string;
