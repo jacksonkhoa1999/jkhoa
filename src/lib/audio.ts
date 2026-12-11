@@ -56,6 +56,10 @@ export const sfx = {
   enemyKo: () => playTones([392, 523.25], 0.09, 'sine'),
   citadelHit: () => playTones([180, 125], 0.24, 'sawtooth'),
   waveClear: () => playTones([523.25, 659.25, 783.99], 0.2, 'triangle'),
+  bombTick: () => playTones([1040], 0.055, 'square'),
+  wireDefuse: () => playTones([659.25, 880, 1174.66], 0.16, 'triangle'),
+  bombPenalty: () => playTones([260, 155, 110], 0.22, 'sawtooth'),
+  bombExplode: () => playTones([140, 92, 62], 0.34, 'sawtooth'),
 };
 
 export function speakEnglish(text: string, slow = false): boolean {
